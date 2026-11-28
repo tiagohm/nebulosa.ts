@@ -1,6 +1,7 @@
 import * as fsp from 'node:fs/promises'
 import { tmpdir } from 'os'
 import { join, sep } from 'path'
+import { PIOVERTWO } from '../../src/core/constants'
 import { CameraCommander } from '../../src/devices/commanders/camera'
 import { CoverCommander } from '../../src/devices/commanders/cover'
 import { DomeCommander } from '../../src/devices/commanders/dome'
@@ -159,6 +160,12 @@ export const RIG_DEVICE_NAMES = {
 
 // Pointing the rig syncs the mount to before each test: RA 5h, Dec -30°, in radians.
 export const RIG_INITIAL_POINTING = { rightAscension: hour(5), declination: deg(-30) } as const
+
+// Simulated UTC the mount clock is set to before each test, milliseconds since the epoch. At the rig's longitude 0
+// the local sidereal time is then about 7.5h, so RIG_INITIAL_POINTING is 2.5h west of the meridian on the east side
+// of the pier, and the coordinates tests sync to near 0h and 4h fall on that side too. Without it, the hour angle and
+// pier side of every absolute coordinate follow the wall clock.
+export const RIG_EPOCH = Date.UTC(2026, 10, 28, 3)
 
 // Managers of the rig.
 export interface SimulatorRigManagers {
@@ -351,9 +358,10 @@ export async function connectSimulatorRig(rig: SimulatorRig) {
 	await waitUntil(() => camera.frame.width.max > 0 && mount.hasEquatorialCoordinate && mount.canPulseGuide, 5000, 10)
 }
 
-// Brings the connected rig to the state every test starts from, through the commanders: mount unparked, tracking off
-// and synced to RIG_INITIAL_POINTING, wheel on slot 0, focuser at `focuserPosition`, cover open, flat panel off,
-// cooler off, safety monitor safe. Throws with the failing step.
+// Brings the connected rig to the state every test starts from, through the commanders: mount unparked, tracking off,
+// its clock at RIG_EPOCH and synced to RIG_INITIAL_POINTING on the side of the pier that pointing takes, wheel on
+// slot 0, focuser at `focuserPosition`, cover open, flat panel off, cooler off, safety monitor safe. Throws with the
+// failing step.
 export async function resetSimulatorRig(rig: SimulatorRig, focuserPosition: number) {
 	const { commanders, coordinator, managers, simulators } = rig
 	const { mount, wheel, focuser, cover, flatPanel, camera, safetyMonitor } = rig.devices()
@@ -365,13 +373,17 @@ export async function resetSimulatorRig(rig: SimulatorRig, focuserPosition: numb
 	managers.camera.cooler(camera, false)
 	step('unpark', await commanders.mount.unpark(coordinator, mount))
 	step('tracking', await commanders.mount.setTracking(coordinator, mount, false))
+	managers.mount.time(mount, { utc: RIG_EPOCH, offset: 0 })
+	// A sync keeps the side of the pier the previous test left the tube on; through the pole, which has none, the
+	// mount takes the side of the initial pointing.
+	step('pole', await commanders.mount.sync(coordinator, mount, { type: 'JNOW', JNOW: { x: 0, y: PIOVERTWO } }))
 	step('sync', await commanders.mount.sync(coordinator, mount, { type: 'JNOW', JNOW: { x: RIG_INITIAL_POINTING.rightAscension, y: RIG_INITIAL_POINTING.declination } }))
 	step('wheel', await commanders.wheel.moveTo(coordinator, wheel, 0))
 	step('focuser', await commanders.focuser.moveTo(coordinator, focuser, focuserPosition))
 	step('cover', await commanders.cover.unpark(coordinator, cover))
 	if (flatPanel.enabled) step('flat panel', await commanders.flatPanel.disable(coordinator, flatPanel))
 
-	await waitUntil(() => safetyMonitor.safe && !camera.cooler && Math.abs(mount.equatorialCoordinate.declination - RIG_INITIAL_POINTING.declination) < deg(0.01), 5000, 10)
+	await waitUntil(() => safetyMonitor.safe && !camera.cooler && Math.abs(mount.time.utc - RIG_EPOCH) < 60000 && Math.abs(mount.equatorialCoordinate.declination - RIG_INITIAL_POINTING.declination) < deg(0.01), 5000, 10)
 }
 
 // Relative path of a capture moved aside as incomplete, where a partial file is expected.

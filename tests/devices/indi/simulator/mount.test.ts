@@ -603,6 +603,9 @@ describe('mount simulator meridian flip', () => {
 		try {
 			client.sendSwitch({ device: simulator.name, name: 'SIMULATOR_ERROR_FEATURES', elements: { MECHANICS: true } })
 			client.sendNumber({ device: simulator.name, name: 'MOUNT_MECHANICS', elements: { ...NO_MECHANICS, BACKLASH_RA: 60 } })
+			// Away from the startup pose at the pole, where right ascension is degenerate and whether the
+			// reported value follows the sky depends on the millisecond the test starts at.
+			simulator.syncTo(normalizeAngle(simulator.siderealTimeAt(simulator.utcTime) + hour(2)), deg(20))
 			simulator.setTrackingEnabled(true)
 			simulator.setGuideRate(1, 1)
 			simulator.pulse('EAST', 2000)
@@ -3938,9 +3941,12 @@ describe('mount simulator pointing errors', () => {
 			expect(Math.abs(aligned - PI) < 1e-9).toBe(mount.pierSide === 'WEST')
 
 			// A degree of polar misalignment turns the tube's up direction a degree from the pole away
-			// from the local north, which the aligned mount never does.
+			// from the local north, which the aligned mount never does. On the meridian, a degree from the
+			// pole, the azimuth error displaces the mount's pole square to the direction of the true one,
+			// which is where it turns the tube most. A fixed right ascension would put the target at the
+			// hour angle of the moment the test runs, and along the line through both poles the turn vanishes.
 			client.sendNumber({ device: mount.name, name: 'MOUNT_ALIGNMENT', elements: { ...NO_ALIGNMENT, POLAR_AZIMUTH_ERROR: 3600 } })
-			mount.syncTo(hour(5), deg(89))
+			mount.syncTo(mount.siderealTimeAt(mount.utcTime), deg(89))
 			const misaligned = normalizePI(mount.tubeOrientation - (mount.pierSide === 'WEST' ? PI : 0))
 			expect(Math.abs(misaligned)).toBeGreaterThan(deg(10))
 		} finally {
@@ -4349,6 +4355,12 @@ describe('mount simulator pointing errors', () => {
 
 		try {
 			client.sendNumber({ device: mount.name, name: 'MOUNT_FLEXURE', elements: { ...NO_FLEXURE, PIER_WEST_DEC: 300 } })
+
+			// A sync keeps the side the tube is on, which makeMount chose from the hour angle of its own
+			// sync at whatever time the test runs. Synced to the pole first, which has no side, the mount
+			// takes the side of the next coordinate instead.
+			mount.syncTo(0, PIOVERTWO)
+			expect(mount.pierSide).toBe('NEITHER')
 
 			// Thirty arcseconds east of the meridian, which the sky carries across in two seconds.
 			const lst = mount.siderealTimeAt(mount.utcTime)

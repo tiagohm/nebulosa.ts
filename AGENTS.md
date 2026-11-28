@@ -257,6 +257,7 @@ Before accepting a performance-sensitive change, verify complexity, allocation b
 - Add tests to the closest existing `*.test.ts` file when practical.
 - Match nearby `test` and `expect` style.
 - Write the smallest deterministic test that proves the behavior at the correct unit or integration seam.
+- Never let an assertion depend on when the test runs. Code that reads `Date.now()` or `new Date()` (simulators, managers, event searches) makes the sidereal time, hour angle, pier side, Sun and Moon position, and season whatever the wall clock says. Pin the time (an explicit epoch, a simulator's `now` option or TIME_UTC), or place every position the test asserts relative to the time it reads back (`siderealTimeAt(utcTime)`), and establish every state it asserts, such as a pier side, instead of inheriting it from setup done at an absolute coordinate. Avoid degenerate poses such as the celestial pole unless they are the subject. Before finishing a test that involves time, check it at several start times across a sidereal day.
 - Prefer pure focused tests for numerical logic and integration-style tests for parsers, serializers, adapters, protocol clients, I/O, and simulators.
 - Mock only true external or nondeterministic boundaries. Reuse `data/` fixtures rather than embedding large payloads.
 - Cover success and typed failures at boundaries, including malformed external input, missing configuration, timeout, cancellation, and upstream failure.

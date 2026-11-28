@@ -162,6 +162,12 @@ describe.skipIf(SKIP)('camera simulator', () => {
 		await waitUntil(() => closeTo(mount.geographicCoordinate.latitude, deg(-22), 1e-9))
 		await waitUntil(() => closeTo(mount.geographicCoordinate.longitude, deg(-45), 1e-9))
 
+		// The header carries the coordinate into J2000 at the mount's epoch, and the precession, nutation
+		// and annual aberration of that conversion move it by more than the tolerance within weeks.
+		const epoch = Date.UTC(2026, 10, 28)
+		mountManager.time(mount, { utc: epoch, offset: 0 })
+		await waitUntil(() => Math.abs(mount.time.utc - epoch) < 60000)
+
 		mountManager.syncTo(mount, hour(22), deg(-60))
 		await waitUntil(() => closeTo(mount.equatorialCoordinate.rightAscension, hour(22), 1e-9))
 		await waitUntil(() => closeTo(mount.equatorialCoordinate.declination, deg(-60), 1e-9))
