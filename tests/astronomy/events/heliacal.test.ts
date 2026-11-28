@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { icrs } from '../../../src/astronomy/coordinates/icrs'
-import { earth, sun } from '../../../src/astronomy/ephemeris/models/analytical/vsop87e'
-import { heliacalPhases } from '../../../src/astronomy/events/heliacal'
+import { earth, mercury, sun } from '../../../src/astronomy/ephemeris/models/analytical/vsop87e'
+import { heliacalPhases, heliacalTransitions } from '../../../src/astronomy/events/heliacal'
 import { altitudeOf } from '../../../src/astronomy/events/horizon'
 import { Ellipsoid, geodeticLocation } from '../../../src/astronomy/observer/location'
 import { type Time, Timescale, timeSubtract, timeToDate, timeYMDHMS, utc } from '../../../src/astronomy/time/time'
@@ -87,4 +87,26 @@ test('does not report a phase whose crossing falls after stop', () => {
 
 test('an empty window yields no phases', () => {
 	expect(heliacalPhases(siriusDirection, sunDirection, CAIRO, STOP, START, { step: STEP }).length).toBe(0)
+})
+
+test('reports every visibility transition of every season', () => {
+	const transitions = heliacalTransitions(siriusDirection, sunDirection, CAIRO, START, STOP, { step: STEP })
+	const phases = heliacalPhases(siriusDirection, sunDirection, CAIRO, START, STOP, { step: STEP })
+	// The classical phenomena are the first morning rise and set and the last evening rise and set.
+	const find = (crossing: string, twilight: string, transition: string) => transitions.find((e) => e.crossing === crossing && e.twilight === twilight && e.transition === transition)!
+	expect(timeSubtract(find('rise', 'morning', 'first').time, phases[0].time)).toBeCloseTo(0, 9)
+	expect(timeSubtract(find('set', 'evening', 'last').time, phases[3].time)).toBeCloseTo(0, 9)
+	for (let i = 1; i < transitions.length; i++) expect(timeSubtract(transitions[i].time, transitions[i - 1].time)).toBeGreaterThanOrEqual(0)
+	for (const transition of transitions) expect(toDeg(transition.arcusVisionis)).toBeGreaterThanOrEqual(11)
+})
+
+test('reports the repeated apparitions of Mercury', () => {
+	const mercuryDirection = (time: Time) => vecMinus(mercury(time)[0], earth(time)[0])
+	const transitions = heliacalTransitions(mercuryDirection, sunDirection, CAIRO, timeYMDHMS(2026, 1, 1, 0, 0, 0, Timescale.UTC), timeYMDHMS(2027, 1, 1, 0, 0, 0, Timescale.UTC), { arcusVisionis: deg(10) })
+	const evenings = transitions.filter((e) => e.crossing === 'set' && e.twilight === 'evening' && e.transition === 'first')
+	const mornings = transitions.filter((e) => e.crossing === 'rise' && e.twilight === 'morning' && e.transition === 'first')
+	// Mercury has three evening and three morning apparitions a year.
+	expect(evenings.length).toBeGreaterThanOrEqual(2)
+	expect(mornings.length).toBeGreaterThanOrEqual(2)
+	for (const transition of transitions) expect(toDeg(altitudeOf(sunDirection(transition.time), transition.time, CAIRO))).toBeCloseTo(-toDeg(transition.arcusVisionis), 3)
 })

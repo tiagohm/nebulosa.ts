@@ -1991,12 +1991,14 @@ console.log(
 
 As the Sun moves along the ecliptic, a fixed star or planet cycles through four classical visibility transitions each year. The heliacal rising is the first morning it is seen rising in the east just before dawn, after months lost in the Sun's glare; the Sothic rising of Sirius, which marked the Egyptian new year, is the famous one. The acronychal rising is the last evening it is seen rising at dusk. The heliacal setting is the last evening it is seen setting in the west after dusk, before it is lost in the glare. The cosmical setting is the first morning it is seen setting in the west before dawn.
 
-The search uses the classical arc-of-vision model: on each day the object's rise or set counts as visible when the Sun is at least the arc of vision (arcus visionis) below the geometric horizon at that instant. A brighter object needs a smaller depression, so the arc of vision stands in for the object's brightness and the sky; the default 11° is the classical value for a first-magnitude star. The model is geometric, with no sky-brightness or extinction model, so it suits calendar-scale dating. The window should span a full year starting near the object's conjunction with the Sun, and the day-by-day scan takes seconds for a year.
+The search uses the classical arc-of-vision model: on each day the object's rise or set counts as visible when the Sun is at least the arc of vision (arcus visionis) below the geometric horizon at that instant. A brighter object needs a smaller depression, so the arc of vision stands in for the object's brightness and the sky; the default 11° is the classical value for a first-magnitude star. The model is geometric, with no sky-brightness or extinction model, so it suits calendar-scale dating. The window of the four classical phenomena should span a full year starting near the object's conjunction with the Sun.
+
+A planet's seasons do not fit one year: Mercury has about six apparitions a year, and an inner planet is seen setting in the evening and rising in the morning. Every first and last visible day of every season is therefore also available, over any window. The day-by-day scan interpolates the object's and the Sun's places of date linearly over each day, which moves an altitude by about 0.001° for the Sun and the planets but would not suit the Moon; the reported crossings are refined on the exact altitudes, and a year takes well under a second.
 
 ```ts
 import { eraS2c } from 'nebulosa/src/astronomy/coordinates/erfa/erfa'
-import { earth, sun } from 'nebulosa/src/astronomy/ephemeris/models/analytical/vsop87e'
-import { heliacalPhases } from 'nebulosa/src/astronomy/events/heliacal'
+import { earth, mercury, sun } from 'nebulosa/src/astronomy/ephemeris/models/analytical/vsop87e'
+import { heliacalPhases, heliacalTransitions } from 'nebulosa/src/astronomy/events/heliacal'
 import { geodeticLocation } from 'nebulosa/src/astronomy/observer/location'
 import { type Time, Timescale, timeToDate, timeYMDHMS } from 'nebulosa/src/astronomy/time/time'
 import { vecMinus } from 'nebulosa/src/math/linear-algebra/vec3'
@@ -2019,6 +2021,13 @@ for (const phase of heliacalPhases(() => sirius, sunAt, athens, start, stop)) co
 // cosmicalSetting [2025, 12, 17, 4, 35] 11.40
 // acronychalRising [2026, 1, 14, 16, 26] 11.34
 // heliacalSetting [2026, 5, 18, 18, 34] 11.48
+
+// Every evening first and last visibility of Mercury over the year, with Ptolemy's 10° arc of vision.
+const mercuryAt = (time: Time) => vecMinus(mercury(time)[0], earth(time)[0])
+
+for (const e of heliacalTransitions(mercuryAt, sunAt, athens, start, stop, { arcusVisionis: deg(10) })) {
+	if (e.crossing === 'set' && e.twilight === 'evening') console.log(e.transition, timeToDate(e.time).slice(0, 3)) // last [2025, 7, 15], first [2025, 10, 16], last [2025, 11, 10], …
+}
 ```
 
 ### Herrick-Gibbs Orbit Determination
