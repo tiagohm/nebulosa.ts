@@ -10,7 +10,9 @@ import { clamp } from '../../math/numerical/math'
 //
 // Inputs are geometric vectors so the distances and phase angle are computed consistently; angles are
 // handled in degrees internally to match the published polynomials. The Mars rotation/season
-// correction (+/-0.06 mag) is not modelled, matching the common implementations.
+// correction (+/-0.06 mag) is not modelled, matching the common implementations. Pluto, which the model does not
+// cover, has a linear phase law (plutoMagnitude), and the planetary satellites a planning estimate from their mean
+// opposition magnitudes (satelliteMagnitude).
 
 // Planet selector for planetMagnitude.
 export type Planet = 'mercury' | 'venus' | 'earth' | 'mars' | 'jupiter' | 'saturn' | 'uranus' | 'neptune'
@@ -162,4 +164,29 @@ function neptuneMagnitude(r: number, delta: number, phase: number, year: number)
 	}
 
 	return mag
+}
+
+// Absolute magnitude V(1,0) of Pluto at zero phase angle, the value of the pre-2021 Astronomical Almanac.
+const PLUTO_ABSOLUTE_MAGNITUDE = -1
+
+// Linear phase coefficient of Pluto in magnitudes per degree: with PLUTO_ABSOLUTE_MAGNITUDE it reproduces the apparent
+// magnitude JPL Horizons gives to about 0.01 mag (2026), and agrees with the 0.037 ± 0.007 mag/deg Tholen & Tedesco
+// (1994, Icarus 108, 200) measured. Pluto's phase angle never exceeds about 2 deg seen from the Earth.
+const PLUTO_PHASE_COEFFICIENT = 0.04
+
+// Computes the apparent visual magnitude of Pluto (its disk alone, Charon excluded), V(1,0) + 5 log10(r Δ) + β i, from
+// its heliocentric distance `r` (AU), its distance `delta` from the observer (AU), and the phase angle (radians). An
+// approximation for planning, within a few hundredths of a magnitude of JPL Horizons; the rotational light curve
+// (about 0.3 mag peak to peak) is not modeled.
+export function plutoMagnitude(r: number, delta: number, phaseAngle: number) {
+	return PLUTO_ABSOLUTE_MAGNITUDE + distanceModulus(r, delta) + PLUTO_PHASE_COEFFICIENT * RAD2DEG * phaseAngle
+}
+
+// Computes the approximate apparent visual magnitude of a planetary satellite from its mean opposition magnitude `v0`
+// (the magnitude at its planet's mean opposition, as JPL SSD lists it), the semi-major axis `a` of its planet's orbit
+// (AU, greater than 1), and the satellite's heliocentric distance `r` and observer distance `delta` (AU):
+// v0 + 5 log10(r Δ / (a (a − 1))). No phase law or rotational variation is modeled, so it is a planning estimate of a
+// few tenths of a magnitude, not a photometric prediction.
+export function satelliteMagnitude(v0: number, a: number, r: number, delta: number) {
+	return v0 + 5 * Math.log10((r * delta) / (a * (a - 1)))
 }

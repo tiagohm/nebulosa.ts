@@ -1,4 +1,4 @@
-import { DAYSEC, J2000, LIGHT_TIME_AU, SPEED_OF_LIGHT_AU_DAY } from '../../core/constants'
+import { DAYSEC, GM_CHARON_KM3_S2, GM_PLUTO_KM3_S2, J2000, LIGHT_TIME_AU, SPEED_OF_LIGHT_AU_DAY } from '../../core/constants'
 import { type MutVec3, vecDivScalar, vecDot, vecLength, vecMinus, vecMulScalar, vecPlus, vecZero } from '../../math/linear-algebra/vec3'
 import type { PositionAndVelocity, PositionAndVelocityMut } from '../coordinates/astrometry'
 import { eraAb } from '../coordinates/erfa/erfa'
@@ -9,6 +9,7 @@ import * as gust86 from './models/analytical/gust86'
 import * as l12 from './models/analytical/l12'
 import * as marssat from './models/analytical/marssat'
 import { pluto } from './models/analytical/pluto'
+import { charon, triton } from './models/analytical/synchronous'
 import * as tass17 from './models/analytical/tass17'
 import * as vsop87e from './models/analytical/vsop87e'
 
@@ -19,7 +20,8 @@ import * as vsop87e from './models/analytical/vsop87e'
 // when it cannot, letting the caller abandon and rerun the whole computation on another source so one
 // computation never mixes sources (computeOnEphemerisSources). Three sources are provided: the SPK
 // kernels of a prepared kernel set, the analytical theories (VSOP87E, ELPMPP02, the Pluto theory, L1.2,
-// TASS 1.7, GUST86, and MARSSAT), and an interpolation of either on a fixed TDB grid for dense searches.
+// TASS 1.7, GUST86, MARSSAT, and the synchronous Triton and Charon theories), and an interpolation of either
+// on a fixed TDB grid for dense searches.
 
 // Why a source could not give a state: an SPK resolution failure, or no theory for the body.
 export type EphemerisMissReason = SpkMissReason | 'noModel'
@@ -115,6 +117,10 @@ const EARTH_MOON_MASS_RATIO = 81.3005682214972154
 // Half-width in days of the central difference that gives the velocity of the Pluto theory, which has none.
 const PLUTO_VELOCITY_HALF_SPAN = 0.5
 
+// Fraction of the Pluto-Charon distance from Pluto's centre to the system barycenter, GM_Charon / (GM_Pluto +
+// GM_Charon) of PLU060 (about 0.1088): Pluto's centre circles the barycenter at about 2,130 km.
+const CHARON_MASS_FRACTION = GM_CHARON_KM3_S2 / (GM_PLUTO_KM3_S2 + GM_CHARON_KM3_S2)
+
 // VSOP87E theory of each planet by the NAIF codes of the planet and of its system barycenter. VSOP87E
 // gives the position of the planet's system, so the two codes answer the same state; the offset of the
 // centre from the barycenter (a few hundred km for Jupiter and Saturn) is not modelled.
@@ -142,7 +148,8 @@ interface SatelliteTheory {
 	readonly offset: (time: Time) => PositionAndVelocityMut
 }
 
-// The satellite theories by NAIF code: MARSSAT, L1.2, TASS 1.7, and GUST86.
+// The satellite theories by NAIF code: MARSSAT, L1.2, TASS 1.7, GUST86, and the synchronous theories of Triton
+// (relative to Neptune's centre) and Charon (relative to Pluto's centre, NAIF 999).
 const SATELLITE_THEORIES: ReadonlyMap<number, SatelliteTheory> = new Map([
 	[401, { planet: 499, offset: marssat.phobos }],
 	[402, { planet: 499, offset: marssat.deimos }],
@@ -163,6 +170,8 @@ const SATELLITE_THEORIES: ReadonlyMap<number, SatelliteTheory> = new Map([
 	[703, { planet: 799, offset: gust86.titania }],
 	[704, { planet: 799, offset: gust86.oberon }],
 	[705, { planet: 799, offset: gust86.miranda }],
+	[801, { planet: 899, offset: triton }],
+	[901, { planet: 999, offset: charon }],
 ])
 
 // Adds two states into a fresh one.
@@ -171,7 +180,8 @@ function addStates(a: PositionAndVelocity, b: PositionAndVelocity): PositionAndV
 }
 
 // Heliocentric state of the Pluto theory (Meeus 37, valid 1885 to 2099), with its velocity from a central
-// difference of PLUTO_VELOCITY_HALF_SPAN days.
+// difference of PLUTO_VELOCITY_HALF_SPAN days. The theory gives the Pluto-Charon system barycenter (it fits JPL's
+// barycenter slightly better than Pluto's centre, though its own error is about ten times the offset between them).
 function plutoHeliocentric(time: Time): PositionAndVelocityMut {
 	const before = pluto(timeShift(time, -PLUTO_VELOCITY_HALF_SPAN))
 	const after = pluto(timeShift(time, PLUTO_VELOCITY_HALF_SPAN))
@@ -179,8 +189,21 @@ function plutoHeliocentric(time: Time): PositionAndVelocityMut {
 	return [pluto(time), [(after[0] - before[0]) * scale, (after[1] - before[1]) * scale, (after[2] - before[2]) * scale]]
 }
 
-// The NAIF code the analytical source computes a body relative to: the planet of a satellite, the Earth for
-// the Moon, the Sun for Pluto; undefined for a body it computes barycentrically.
+// Heliocentric state of Pluto's centre: the Pluto theory's barycenter moved by CHARON_MASS_FRACTION of the
+// Pluto-to-Charon vector toward the side opposite Charon.
+function plutoCentreHeliocentric(time: Time): PositionAndVelocityMut {
+	const [p, v] = plutoHeliocentric(time)
+	const [c, w] = charon(time)
+	const q = CHARON_MASS_FRACTION
+	return [
+		[p[0] - q * c[0], p[1] - q * c[1], p[2] - q * c[2]],
+		[v[0] - q * w[0], v[1] - q * w[1], v[2] - q * w[2]],
+	]
+}
+
+// The NAIF code the analytical source computes a body relative to: the planet of a satellite (Pluto's centre 999
+// for Charon), the Earth for the Moon, the Sun for Pluto's barycenter and centre; undefined for a body it computes
+// barycentrically.
 function analyticalCenterOf(naif: number): number | undefined {
 	if (naif === 301) return 399
 	if (naif === 999 || naif === 9) return 10
@@ -190,7 +213,8 @@ function analyticalCenterOf(naif: number): number | undefined {
 // State of a body relative to analyticalCenterOf(naif), freshly allocated; throws EphemerisMiss without one.
 function analyticalRelativeState(naif: number, time: Time): PositionAndVelocityMut {
 	if (naif === 301) return elpmpp02.moon(time)
-	if (naif === 999 || naif === 9) return plutoHeliocentric(time)
+	if (naif === 9) return plutoHeliocentric(time)
+	if (naif === 999) return plutoCentreHeliocentric(time)
 	const theory = SATELLITE_THEORIES.get(naif)
 	if (theory === undefined) throw new EphemerisMiss(naif, naif, 'noModel', time)
 	return theory.offset(time)
@@ -227,9 +251,10 @@ function analyticalHas(naif: number) {
 
 // The analytical theories as a source: VSOP87E for the Sun, the planets (their systems), the Earth, and the
 // Earth-Moon barycenter with the ELPMPP02 Moon and the DE440 mass ratio; ELPMPP02 for the Moon (relative to
-// the Earth); the Meeus Pluto theory (relative to the Sun, 1885 to 2099); and the satellite theories relative
-// to their planet's VSOP87E state: MARSSAT (401, 402), L1.2 (501 to 504), TASS 1.7 (601 to 608), GUST86 (701 to
-// 705). Any other body throws EphemerisMiss with reason noModel. Every state is evaluated in full: an
+// the Earth); the Meeus Pluto theory for the Pluto-Charon barycenter 9 (relative to the Sun, 1885 to 2099), and
+// Pluto's centre 999 moved from it by Charon's reflex; and the satellite theories relative to their planet's state:
+// MARSSAT (401, 402), L1.2 (501 to 504), TASS 1.7 (601 to 608), GUST86 (701 to 705), the synchronous theories of
+// Triton (801, relative to Neptune) and Charon (901, relative to Pluto's centre). Any other body throws EphemerisMiss with reason noModel. Every state is evaluated in full: an
 // ELPMPP02 evaluation costs about 10 ms, so a computation sampling many epochs should interpolate it.
 export const analyticalEphemerisSource: EphemerisSource = {
 	kind: 'analytical',
@@ -247,13 +272,14 @@ const INTERPOLATION_NODES = 6
 
 // Default spacing in days of the interpolation nodes of a body, chosen so the six-point Lagrange error stays
 // below about 0.1 km over its motion: one day for the Sun, the planets, their barycenters, the Earth (whose
-// lunar wobble dominates) and any other body; six hours for the Moon; an hour for the satellites, half an
-// hour for Mimas and Enceladus, and fifteen minutes for Phobos (7.7 h orbit).
+// lunar wobble dominates) and any other body; six hours for the Moon and for Pluto's centre, which circles the
+// Pluto-Charon barycenter in 6.4 days; an hour for the satellites, Triton and Charon included, half an hour for Mimas
+// and Enceladus, and fifteen minutes for Phobos (7.7 h orbit).
 export function defaultEphemerisNodeStep(naif: number): number {
-	if (naif === 301) return 0.25
+	if (naif === 301 || naif === 999) return 0.25
 	if (naif === 401) return 1 / 96
 	if (naif === 601 || naif === 602) return 1 / 48
-	if (naif > 400 && naif < 900 && naif % 100 !== 99) return 1 / 24
+	if ((naif > 400 && naif < 900 && naif % 100 !== 99) || naif === 901) return 1 / 24
 	return 1
 }
 

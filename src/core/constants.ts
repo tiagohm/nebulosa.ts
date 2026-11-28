@@ -160,6 +160,67 @@ export const SATURN_EQUATORIAL_RADIUS_AU = SATURN_EQUATORIAL_RADIUS_KM / AU_KM
 // Saturn's polar radius in AU (IAU WGCCRE 2015, 1 bar).
 export const SATURN_POLAR_RADIUS_AU = SATURN_POLAR_RADIUS_KM / AU_KM
 
+// Mercury's equatorial radius in km (IAU WGCCRE 2015, Archinal et al. 2018; BODY199_RADII of NAIF pck00011).
+export const MERCURY_EQUATORIAL_RADIUS_KM = 2440.53
+
+// Mercury's polar radius in km (IAU WGCCRE 2015).
+export const MERCURY_POLAR_RADIUS_KM = 2438.26
+
+// Mercury's equatorial radius in AU (IAU WGCCRE 2015).
+export const MERCURY_EQUATORIAL_RADIUS_AU = MERCURY_EQUATORIAL_RADIUS_KM / AU_KM
+
+// Mercury's polar radius in AU (IAU WGCCRE 2015).
+export const MERCURY_POLAR_RADIUS_AU = MERCURY_POLAR_RADIUS_KM / AU_KM
+
+// Venus's mean radius in km, a sphere at the solid surface (IAU WGCCRE 2015); the visible cloud tops lie about 70 km
+// higher.
+export const VENUS_RADIUS_KM = 6051.8
+
+// Venus's mean radius in AU (IAU WGCCRE 2015).
+export const VENUS_RADIUS_AU = VENUS_RADIUS_KM / AU_KM
+
+// Mars's equatorial radius in km (IAU WGCCRE 2015).
+export const MARS_EQUATORIAL_RADIUS_KM = 3396.19
+
+// Mars's polar radius in km (IAU WGCCRE 2015).
+export const MARS_POLAR_RADIUS_KM = 3376.2
+
+// Mars's equatorial radius in AU (IAU WGCCRE 2015).
+export const MARS_EQUATORIAL_RADIUS_AU = MARS_EQUATORIAL_RADIUS_KM / AU_KM
+
+// Mars's polar radius in AU (IAU WGCCRE 2015).
+export const MARS_POLAR_RADIUS_AU = MARS_POLAR_RADIUS_KM / AU_KM
+
+// Uranus's equatorial radius in km at the 1-bar level (IAU WGCCRE 2015).
+export const URANUS_EQUATORIAL_RADIUS_KM = 25559
+
+// Uranus's polar radius in km at the 1-bar level (IAU WGCCRE 2015).
+export const URANUS_POLAR_RADIUS_KM = 24973
+
+// Uranus's equatorial radius in AU (IAU WGCCRE 2015, 1 bar).
+export const URANUS_EQUATORIAL_RADIUS_AU = URANUS_EQUATORIAL_RADIUS_KM / AU_KM
+
+// Uranus's polar radius in AU (IAU WGCCRE 2015, 1 bar).
+export const URANUS_POLAR_RADIUS_AU = URANUS_POLAR_RADIUS_KM / AU_KM
+
+// Neptune's equatorial radius in km at the 1-bar level (IAU WGCCRE 2015).
+export const NEPTUNE_EQUATORIAL_RADIUS_KM = 24764
+
+// Neptune's polar radius in km at the 1-bar level (IAU WGCCRE 2015).
+export const NEPTUNE_POLAR_RADIUS_KM = 24341
+
+// Neptune's equatorial radius in AU (IAU WGCCRE 2015, 1 bar).
+export const NEPTUNE_EQUATORIAL_RADIUS_AU = NEPTUNE_EQUATORIAL_RADIUS_KM / AU_KM
+
+// Neptune's polar radius in AU (IAU WGCCRE 2015, 1 bar).
+export const NEPTUNE_POLAR_RADIUS_AU = NEPTUNE_POLAR_RADIUS_KM / AU_KM
+
+// Pluto's mean radius in km, a sphere (IAU WGCCRE 2015, from New Horizons).
+export const PLUTO_RADIUS_KM = 1188.3
+
+// Pluto's mean radius in AU (IAU WGCCRE 2015).
+export const PLUTO_RADIUS_AU = PLUTO_RADIUS_KM / AU_KM
+
 // Radians to degrees.
 export const RAD2DEG = 180 / PI
 
@@ -266,6 +327,11 @@ export const GM_URANUS_SYSTEM_KM3_S2 = 5.7945563999999985e6
 export const GM_NEPTUNE_SYSTEM_KM3_S2 = 6.8365271005803989e6
 // Pluto system, at the Pluto barycenter (BODY9_GM).
 export const GM_PLUTO_SYSTEM_KM3_S2 = 9.755e2
+// Pluto alone, at its centre (GM of PLU060, Brozović & Jacobson 2024, AJ 167:256, as JPL SSD lists it).
+export const GM_PLUTO_KM3_S2 = 869.3
+// Charon alone (GM of PLU060, Brozović & Jacobson 2024); with GM_PLUTO_KM3_S2 it places the Pluto-Charon barycenter on
+// the line of centres.
+export const GM_CHARON_KM3_S2 = 106.1
 
 // Heliocentric gravitational constant in meters^3 / second^2, from DE-405.
 export const GS = 1.32712440017987e20

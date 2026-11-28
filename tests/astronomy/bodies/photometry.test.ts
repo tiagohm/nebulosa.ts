@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { planetMagnitude } from '../../../src/astronomy/bodies/photometry'
+import { planetMagnitude, plutoMagnitude, satelliteMagnitude } from '../../../src/astronomy/bodies/photometry'
 import type { PositionAndVelocityOverTime } from '../../../src/astronomy/coordinates/astrometry'
 import { earth, jupiter, mars, mercury, neptune, saturn, sun, uranus, venus } from '../../../src/astronomy/ephemeris/models/analytical/vsop87e'
 import { Timescale, timeYMDHMS, toJulianEpoch } from '../../../src/astronomy/time/time'
@@ -66,4 +66,14 @@ test('Neptune has no phase term before the year 2000', () => {
 	// The 2026 geometry has a phase angle near 1.95 deg, above the 1.9 deg limit.
 	expect(planetMagnitude('neptune', s, e, { year: 1995 })).toBeNaN()
 	expect(Number.isNaN(planetMagnitude('neptune', s, e, { year: 2026 }))).toBeFalse()
+})
+
+test('Pluto matches the apparent magnitude of JPL Horizons', () => {
+	// JPL Horizons, 2026-07-01 00:00 UT, geocentric: APmag 14.481, r 35.54632 AU, delta 34.62971 AU, phase 0.7239 deg.
+	expect(plutoMagnitude(35.54631941269, 34.6297137144607, deg(0.7239))).toBeCloseTo(14.481, 1)
+})
+
+test('a satellite has its mean opposition magnitude at its planet mean opposition', () => {
+	expect(satelliteMagnitude(13.49, 19.19, 19.19, 18.19)).toBeCloseTo(13.49, 10)
+	expect(satelliteMagnitude(13.49, 19.19, 19.19 * 2, 18.19)).toBeCloseTo(13.49 + 5 * Math.log10(2), 10)
 })

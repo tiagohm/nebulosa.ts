@@ -1143,7 +1143,7 @@ console.log(sameEphemerisEndpoint(earthPath.target, naifEphemerisEndpoint(Naif.E
 
 ### Ephemeris Sources
 
-Every computation that needs the positions of solar-system bodies, an eclipse, a satellite phenomenon, the darkness of a meteor night, takes them from one ephemeris source: an interface answering the barycentric state of any body by its NAIF code, in AU and AU/day on ICRF axes. The source decides where the states come from. The JPL SPK kernels of a prepared kernel set are the most accurate when they cover the body and the epoch; the analytical theories (VSOP87E for the Sun, the planets, and the Earth, ELP/MPP02 for the Moon, the Meeus Pluto theory, and the satellite theories MARSSAT, L1.2, TASS 1.7, and GUST86 added to their planet) always answer within their own accuracy, about 1″ for the planets.
+Every computation that needs the positions of solar-system bodies, an eclipse, a satellite phenomenon, the darkness of a meteor night, takes them from one ephemeris source: an interface answering the barycentric state of any body by its NAIF code, in AU and AU/day on ICRF axes. The source decides where the states come from. The JPL SPK kernels of a prepared kernel set are the most accurate when they cover the body and the epoch; the analytical theories (VSOP87E for the Sun, the planets, and the Earth, ELP/MPP02 for the Moon, the Meeus Pluto theory for the Pluto-Charon barycenter, with Pluto's centre moved from it by Charon's reflex, and the satellite theories MARSSAT, L1.2, TASS 1.7, GUST86, and the [synchronous theories of Triton and Charon](#synchronous-satellite-theory-triton-and-charon) added to their planet) always answer within their own accuracy, about 1″ for the planets.
 
 A source that cannot give a state throws a miss naming the body, the link of its chain that failed, and why (no segment, out of coverage, no theory). A computation is then run whole on the next source rather than mixing two, since a mixed result would combine the errors of both theories in one geometry. For searches that sample thousands of nearby epochs, an interpolated source evaluates the underlying one only at nodes of a fixed TDB grid and interpolates them with a six-point Lagrange polynomial, keeping the error below about 0.1 km; a body a theory computes relative to its planet or to the Earth is interpolated as that offset, so a satellite node costs no planetary evaluation. The apparent geocentric position of a body, where it is seen from the geocenter after light time and annual aberration (about 20″ for the Sun), is what an almanac condition such as a lunar phase or an equinox is defined on.
 
@@ -2071,7 +2071,7 @@ console.log(hourAngleWindows(deg(-100), deg(-60), deg(60), 86400)) // [{ startSe
 
 The IAU Working Group on Cartographic Coordinates and Rotational Elements publishes how each body is oriented in space: the right ascension and declination of its north pole as polynomials in time, and the angle `W` of its prime meridian, which grows linearly with time plus small periodic corrections. From those the body-fixed frame follows, with +Z along the north pole and +X toward the prime meridian, through the rotation `Rz(W) · Rx(π/2 − δ) · Rz(π/2 + α)` from ICRF. It is the geometry behind the central meridian, ring tilt, solar disk orientation, and surface points on other bodies.
 
-The library holds the rotation elements of the Sun, the planets (with Jupiter's Systems I, II, and III), and the Moon as constants. They reproduce the bodies to about 0.1° over the modern era; a few minor periodic terms of Mercury and Mars are omitted. Angles are radians, evaluated at TDB. As a `Frame` the orientation also carries its angular rate in radians per day, so it works with the frame functions (see [Celestial and Terrestrial Reference Frames](#celestial-and-terrestrial-reference-frames)) and with surface locations (see [Planetary Surface Locations](#planetary-surface-locations)). For the points beneath an observer or the Sun, see [Sub-Observer and Sub-Solar Points](#sub-observer-and-sub-solar-points).
+The library holds the rotation elements of the Sun, the planets (with Jupiter's Systems I, II, and III), the Moon, Triton, and Pluto as constants. Pluto follows the right-hand rule of the dwarf planets: its pole is the one about which it turns counterclockwise, south of the ecliptic, and its prime meridian faces Charon. They reproduce the bodies to about 0.1° over the modern era; a few minor periodic terms of Mercury and Mars are omitted. Angles are radians, evaluated at TDB. As a `Frame` the orientation also carries its angular rate in radians per day, so it works with the frame functions (see [Celestial and Terrestrial Reference Frames](#celestial-and-terrestrial-reference-frames)) and with surface locations (see [Planetary Surface Locations](#planetary-surface-locations)). For the points beneath an observer or the Sun, see [Sub-Observer and Sub-Solar Points](#sub-observer-and-sub-solar-points).
 
 ```ts
 import { bodyFixedFrame, bodyFixedMatrix, orientation } from 'nebulosa/src/astronomy/bodies/orientation'
@@ -3014,6 +3014,39 @@ const newMoon = nearestLunarPhaseOf(analyticalEphemerisSource, time, 'NEW', fals
 console.log(lunation(newMoon), lunation(newMoon, 'MEEUS')) // 1271 318
 ```
 
+### Mars Central Meridian and Season
+
+Observers of Mars plan around two numbers. The central meridian is the Martian longitude at the centre of the disk, which turns 350.9° per day, so a given longitude returns about 38 minutes later each Earth day; it is quoted, by the amateur associations and the almanacs, as a west-positive planetographic longitude. The areocentric solar longitude Ls is the season: the longitude of the Sun seen from Mars, in Mars's orbital plane from its northern spring equinox, 0° at the northern spring equinox, 90° at the summer solstice, 180° and 270° at the autumn equinox and the winter solstice. The perihelic half of the orbit, Ls 180° to 360°, is the southern spring and summer when global dust storms cluster. The Mars Year counts the northern spring equinoxes in the convention of Clancy et al. (2000), Mars Year 1 beginning on 1955 April 11.
+
+The central meridian is the sub-observer point on the IAU Mars frame (see [Sub-Observer and Sub-Solar Points](#sub-observer-and-sub-solar-points)), evaluated when the light left Mars. Ls is built geometrically from Mars's heliocentric position and velocity and the IAU pole, so it follows whatever ephemeris gives the state; with VSOP87E it stays within 0.012° of the Allison and McEwen (2000) formula behind NASA's Mars24 over 1950–2050. The Mars Year is a root search of the Ls = 0 crossing near the one the mean tropical year (686.97 days) predicts.
+
+```ts
+import { analyticalEphemerisSource } from 'nebulosa/src/astronomy/ephemeris/source'
+import { marsCentralMeridian, marsSolarLongitude, marsYear } from 'nebulosa/src/astronomy/events/mars'
+import { type Time, Timescale, timeYMDHMS } from 'nebulosa/src/astronomy/time/time'
+import { vecMinus } from 'nebulosa/src/math/linear-algebra/vec3'
+import { toDeg } from 'nebulosa/src/math/units/angle'
+
+const time = timeYMDHMS(2027, 2, 19, 0, 0, 0, Timescale.UTC)
+const earth = analyticalEphemerisSource.state(399, time)[0]
+const mars = analyticalEphemerisSource.state(499, time)[0]
+
+// Central meridian from the Mars-to-Earth vector (AU, ICRF); west longitude in radians.
+console.log(toDeg(marsCentralMeridian(time, vecMinus(earth, mars)))) // 163.4 — degrees W
+
+// Ls from Mars's heliocentric position and velocity (AU, AU/day).
+const solarLongitude = (t: Time) => {
+	const sun = analyticalEphemerisSource.state(10, t)
+	const state = analyticalEphemerisSource.state(499, t)
+	return marsSolarLongitude(t, vecMinus(state[0], sun[0]), vecMinus(state[1], sun[1]))
+}
+
+console.log(toDeg(solarLongitude(time))) // 65.1 — degrees, northern spring
+
+// The Mars Year holding the instant and the equinox that began it.
+console.log(marsYear(time, solarLongitude)?.year) // 39
+```
+
 ### Martian Satellite Theory (MARSSAT)
 
 Mars has two small moons close to the planet: Phobos, orbiting about 9400 km from the center in 7.65 hours, faster than Mars rotates, and Deimos, about 23,500 km out in 30.3 hours. Their positions are needed to predict their elongations, transits, and eclipses, and for spacecraft imaging; at Mars's oppositions they are faint targets close to a bright planet.
@@ -3924,8 +3957,10 @@ The apparent magnitude of a planet depends on how far it is from the Sun and fro
 
 The geometry comes from two vectors in AU in one consistent frame: Sun to planet and observer to planet. The model is undefined outside its fitted range, for example Saturn with rings beyond a 6.5° phase angle, and returns `NaN` there. The Mars rotation and season correction, up to ±0.06 mag, is not modelled. A smaller number is brighter.
 
+Pluto is not part of the model. Its magnitude is `V(1,0) + 5·log10(r·Δ) + β·i` with the Astronomical Almanac's `V(1,0) = −1.0` and a linear phase coefficient of 0.04 mag per degree, within a few hundredths of JPL Horizons; its 0.3 mag rotational light curve is not modelled. A planetary satellite's magnitude is only estimated from its mean opposition magnitude, scaled by `5·log10(r·Δ / (a·(a − 1)))` with `a` its planet's semi-major axis, without a phase law: enough to tell which moons an aperture reaches, not a photometric prediction.
+
 ```ts
-import { planetMagnitude } from 'nebulosa/src/astronomy/bodies/photometry'
+import { planetMagnitude, plutoMagnitude, satelliteMagnitude } from 'nebulosa/src/astronomy/bodies/photometry'
 import { earth, saturn, sun, venus } from 'nebulosa/src/astronomy/ephemeris/models/analytical/vsop87e'
 import { Timescale, timeYMDHMS, toJulianEpoch } from 'nebulosa/src/astronomy/time/time'
 import { vecMinus } from 'nebulosa/src/math/linear-algebra/vec3'
@@ -3938,6 +3973,12 @@ console.log(planetMagnitude('venus', vecMinus(venus(time)[0], sun(time)[0]), vec
 // Saturn with and without its rings.
 console.log(planetMagnitude('saturn', vecMinus(saturn(time)[0], sun(time)[0]), vecMinus(saturn(time)[0], earth(time)[0]))) // 0.783
 console.log(planetMagnitude('saturn', vecMinus(saturn(time)[0], sun(time)[0]), vecMinus(saturn(time)[0], earth(time)[0]), { rings: false })) // 0.846
+
+// Pluto from its heliocentric and geocentric distances (AU) and its phase angle (radians).
+console.log(plutoMagnitude(35.546, 34.63, 0.01263)) // 14.48
+
+// Titania from its mean opposition magnitude, Uranus's semi-major axis, and its distances (AU).
+console.log(satelliteMagnitude(13.49, 19.189, 19.58, 19.36)) // 13.67
 ```
 
 ### Planetary Appulses
@@ -4041,6 +4082,28 @@ console.log(timeToDate(conjunction.time).slice(0, 5), toDeg(conjunction.elongati
 // The same events for an inner planet, classified as inferior or superior.
 const [inner] = planetaryInnerConjunctions(venusAt, sunAt, start, stop, { step: 2 })
 console.log(inner.kind) // inferior — Venus is nearer the Earth than the Sun
+```
+
+### Planetary Disk Appearance
+
+What a telescope shows of a planet is its disk: an oblate ellipse of a given angular size, turned on the sky by the position angle of its projected north pole, lit from one side. The phase angle `i`, the Sun-planet-Earth angle, sets the illuminated fraction `k = (1 + cos i) / 2`; the bright limb faces the position angle of the Sun on the sky, and the defect of illumination `(1 − k)` times the diameter is how much of the disk is missing along that axis. The sub-Earth and sub-solar points tell which latitude faces the Earth and which the Sun; for Mars the sub-Earth longitude is the [central meridian](#mars-central-meridian-and-season).
+
+`planetDiskView` gives all of these at one observed geocentric instant, with the planet light-time retarded and its IAU orientation evaluated when the light left it, on the true equator of date, aberration neglected. The sub-points are planetocentric with the planetographic latitude alongside. The sunlit part of the disk comes as a polygon on the sky, exact for the spheroid: stretched along the pole into a sphere, the terminator and the limb are two great circles, and the lit region is bounded by the visible half of one and the sunlit half of the other. The planet models of Mercury, Venus, Mars, Uranus, Neptune, and Pluto carry their IAU 2015 radii, rotation, and moon radii; Venus's radius is its solid surface, about 70 km below the visible clouds. Against JPL Horizons the illuminated fraction agrees to 0.01 %, the pole and the bright limb to a few hundredths of a degree.
+
+```ts
+import { martianEphemeris } from 'nebulosa/src/astronomy/ephemeris/martian'
+import { analyticalEphemerisSource } from 'nebulosa/src/astronomy/ephemeris/source'
+import { planetDiskView } from 'nebulosa/src/astronomy/events/planet.disk'
+import { MARS_MODEL } from 'nebulosa/src/astronomy/events/planet.models'
+import { Timescale, timeYMDHMS } from 'nebulosa/src/astronomy/time/time'
+import { toArcsec, toDeg } from 'nebulosa/src/math/units/angle'
+
+// Mars at its 2027 opposition, from the Sun, the Earth and Mars of a Martian ephemeris.
+const disk = planetDiskView(MARS_MODEL, martianEphemeris(analyticalEphemerisSource), timeYMDHMS(2027, 2, 19, 0, 0, 0, Timescale.UTC))
+
+console.log(toArcsec(2 * disk.equatorialRadius), disk.illuminatedFraction) // 13.81 0.9994 — arcseconds
+console.log(toDeg(disk.polePositionAngle), toDeg(disk.subEarthGraphicLatitude)) // 10.71 20.43 — degrees
+console.log(toDeg(disk.brightLimbPositionAngle), disk.illuminated.length) // 32.8 97 — the lit polygon, in apparent radii
 ```
 
 ### Planetary Disk Transits
@@ -4206,6 +4269,65 @@ const sunAt = (time: Time) => vecMinus(sun(time)[0], earth(time)[0])
 // 90° separation crossings in one year, sampled every 2 days.
 for (const event of planetaryQuadratures(marsAt, sunAt, start, timeShift(start, 366), { step: 2 })) console.log(timeToDate(event.time).slice(0, 5), toDeg(event.elongation), event.kind)
 // [2020, 6, 6, 19, 2] 90 west — Mars in the morning sky, TT
+```
+
+### Planetary Satellite Ephemeris Sources
+
+The moons of Mars, Uranus, Neptune, and Pluto are predicted, like those of [Jupiter](#jovian-ephemeris-sources) and [Saturn](#saturnian-ephemeris-sources), from one coherent ephemeris per computation: the Sun, the Earth, the planet's centre (never its system barycenter), and its major moons, all from the same [source](#ephemeris-sources), so a moon's offset never mixes two theories. Mars has Phobos and Deimos (MARSSAT), Uranus Miranda, Ariel, Umbriel, Titania and Oberon (GUST86), Neptune Triton and Pluto Charon ([synchronous theories](#synchronous-satellite-theory-triton-and-charon)); over the SPK kernels they resolve through NAIF's `mar099s`, `ura182`, `nep097` and `plu060`, or any set holding the bodies.
+
+Measured against JPL over 1950–2050, MARSSAT stays within 11 km, GUST86 within about 1,800 km (0.13″ at Uranus, best near its 1985 fit), Triton within 230 km and Charon within 30 km. Each module also gives the moons' mean radii, sidereal periods and mean opposition magnitudes (JPL SSD), and an interpolated variant for dense searches whose nodes keep the error below 0.1 km; Pluto's centre, which circles the Pluto-Charon barycenter in 6.4 days, is interpolated every six hours.
+
+```ts
+import { martianEphemeris } from 'nebulosa/src/astronomy/ephemeris/martian'
+import { hasNeptunianTargets, interpolatedNeptunianEphemeris, neptunianEphemeris } from 'nebulosa/src/astronomy/ephemeris/neptunian'
+import { plutonianEphemeris } from 'nebulosa/src/astronomy/ephemeris/plutonian'
+import { analyticalEphemerisSource } from 'nebulosa/src/astronomy/ephemeris/source'
+import { URANIAN_OPPOSITION_MAGNITUDE, uranianEphemeris } from 'nebulosa/src/astronomy/ephemeris/uranian'
+import { Timescale, timeYMDHMS } from 'nebulosa/src/astronomy/time/time'
+
+const time = timeYMDHMS(2027, 2, 19, 0, 0, 0, Timescale.UTC)
+
+// One coherent system per planet over the theories; kernels are used the same way when they hold every body.
+console.log(martianEphemeris(analyticalEphemerisSource).position('phobos', time)) // barycentric AU, ICRF
+console.log(uranianEphemeris(analyticalEphemerisSource).planetocentric?.('titania', time)) // Uranocentric AU
+console.log(plutonianEphemeris(analyticalEphemerisSource).source) // { kind: 'analytical', planetary: 'VSOP87E+Meeus', satellites: 'synchronous' }
+console.log(hasNeptunianTargets(analyticalEphemerisSource), URANIAN_OPPOSITION_MAGNITUDE.titania) // true 13.49
+
+// Triton and Neptune evaluated on cached nodes for a dense search.
+const dense = interpolatedNeptunianEphemeris(analyticalEphemerisSource)
+console.log(dense.position('triton', time), neptunianEphemeris(analyticalEphemerisSource).position('triton', time)) // within 0.1 km
+```
+
+### Planetary Satellite Geometry
+
+A moon seen near its planet is an offset on the sky: east and north of the planet's apparent centre, with a separation and a position angle, in front of or behind the disk. The apparent orbit, the ellipse the moon traces around the planet, shows at a glance where it can be; it is nearly a circle when the orbit is seen face-on, as the Uranian moons and Charon are in these decades, and a line when it is seen edge-on. Greatest elongations, the maxima of the separation, are when a faint moon is easiest to see beside a bright planet.
+
+`satelliteMoonView` gives one moon's offsets in apparent equatorial radii, its depth toward the Earth, its separation and position angle, its clearance from the oblate limb, whether it is in transit, occulted or eclipsed, and its shadow on the globe, for any planet model; the Saturnian view adds its rings to it. `satelliteOrbitOutline` samples the moon over one revolution, projected on the current sky with the planet held in place. `satelliteSeparationMaxima` finds the maxima of the true angular separation, not of an east-west coordinate, two per orbit, scanning at a twelfth of the period. The conventions are those of the [Jovian](#jovian-satellite-geometry) and [Saturnian](#saturnian-satellite-geometry) geometry: observed geocentric instants, each body light-time retarded, the true equator of date.
+
+```ts
+import { analyticalEphemerisSource } from 'nebulosa/src/astronomy/ephemeris/source'
+import { interpolatedUranianEphemeris, URANIAN_ORBITAL_PERIOD, uranianEphemeris } from 'nebulosa/src/astronomy/ephemeris/uranian'
+import { URANUS_MODEL } from 'nebulosa/src/astronomy/events/planet.models'
+import { planetSystemState, skyBasis } from 'nebulosa/src/astronomy/events/satellites.geometry'
+import { satelliteMoonView, satelliteOrbitOutline, satelliteSeparationMaxima } from 'nebulosa/src/astronomy/events/satellites.view'
+import { Timescale, timeYMDHMS } from 'nebulosa/src/astronomy/time/time'
+import { toArcsec, toDeg } from 'nebulosa/src/math/units/angle'
+
+const time = timeYMDHMS(2027, 2, 19, 0, 0, 0, Timescale.UTC)
+const ephemeris = uranianEphemeris(analyticalEphemerisSource)
+const state = planetSystemState(URANUS_MODEL, ephemeris, time)
+const basis = skyBasis(time, state.lineOfSight)
+
+// Titania's offset, separation and position angle from Uranus.
+const titania = satelliteMoonView(URANUS_MODEL, ephemeris, state, basis, 'titania')
+console.log(toArcsec(titania.separation), toDeg(titania.positionAngle), titania.disk) // 30.9 33.2 'clear'
+
+// Its apparent orbit, 48 samples over one period and the first repeated.
+console.log(satelliteOrbitOutline(URANUS_MODEL, ephemeris, state, basis, 'titania', URANIAN_ORBITAL_PERIOD.titania).east.length) // 49
+
+// Oberon's greatest elongations until March, on an interpolated source.
+const maxima = satelliteSeparationMaxima(URANUS_MODEL, interpolatedUranianEphemeris(analyticalEphemerisSource), time, timeYMDHMS(2027, 3, 1, 0, 0, 0, Timescale.UTC), ['oberon'], URANIAN_ORBITAL_PERIOD)
+console.log(maxima.map((maximum) => toArcsec(maximum.separation))) // [41.5, 41.2]
 ```
 
 ### Planetary Stations
@@ -5871,6 +5993,25 @@ console.log(now.sunlit, now.visible) // true true
 const grazing = surfaceFeatureWindows(copernicus, sunAt, earthAt, epoch, timeShift(epoch, 32), { minSolarAltitude: deg(2), maxSolarAltitude: deg(10), step: 0.25 })
 
 console.log(grazing.map((w) => [w.start, w.end])) // the morning and evening windows of the lunation
+```
+
+### Synchronous Satellite Theory (Triton and Charon)
+
+Triton and Charon keep one face toward their planet, so the IAU rotation model of a synchronous body already holds the direction between the two centres: Triton's prime meridian faces Neptune, and Pluto's faces Charon. Triton, the only large retrograde moon of the solar system, circles Neptune at 354,759 km in 5.88 days on an orbit whose pole precesses with Neptune's in 688 years, which the IAU model carries through its series in the angle N7; Charon circles Pluto at 19,596 km in 6.39 days, in Pluto's equator.
+
+The theories place each moon on a circle of its published mean radius (Jacobson 2009, Brozović et al. 2015) in the equator of the IAU 2015 frame, at a small longitude from the meridian, linear in time, fitted to JPL Horizons over 1950–2050. Over that span Triton stays within 230 km of NEP097 (0.011″ from the Earth) and Charon within 30 km of PLU060 (0.0013″); outside it the error grows with the drift of the IAU models, and the eccentricities, below 1e-4, are neglected. The position is relative to the planet's centre, in AU and ICRF axes, with the velocity from a central difference.
+
+```ts
+import { charon, triton } from 'nebulosa/src/astronomy/ephemeris/models/analytical/synchronous'
+import { Timescale, timeYMDHMS } from 'nebulosa/src/astronomy/time/time'
+import { vecLength } from 'nebulosa/src/math/linear-algebra/vec3'
+import { toKilometer } from 'nebulosa/src/math/units/distance'
+
+const time = timeYMDHMS(2027, 2, 19, 0, 0, 0, Timescale.UTC)
+
+// Neptunecentric Triton and Plutocentric Charon: position (AU) and velocity (AU/day), ICRF.
+console.log(toKilometer(vecLength(triton(time)[0]))) // 354759 — km
+console.log(toKilometer(vecLength(charon(time)[0]))) // 19596 — km
 ```
 
 ### TEME and ITRF Conversion

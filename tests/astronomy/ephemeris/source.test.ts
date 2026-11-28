@@ -116,3 +116,27 @@ test('a computation runs whole on the first source that gives every state it nee
 		}),
 	).toThrow(TypeError)
 })
+
+test('the analytical source separates Pluto from the Pluto-Charon barycenter', () => {
+	const barycenter = analyticalEphemerisSource.state(9, TIME)[0]
+	const pluto = analyticalEphemerisSource.state(999, TIME)[0]
+	const charon = analyticalEphemerisSource.state(901, TIME)[0]
+	expect(analyticalEphemerisSource.centerOf?.(901)).toBe(999)
+	expect(vecDistance(pluto, barycenter) * AU_KM).toBeCloseTo(19596 * (106.1 / 975.4), 0)
+	expect(vecDistance(charon, pluto) * AU_KM).toBeCloseTo(19596, 3)
+	// The barycenter lies on the line of centres, between them.
+	const toCharon = vecMinus(charon, pluto)
+	const toBarycenter = vecMinus(barycenter, pluto)
+	expect(vecLength(toBarycenter) / vecLength(toCharon)).toBeCloseTo(106.1 / 975.4, 6)
+})
+
+test('the analytical source gives Triton relative to Neptune', () => {
+	expect(analyticalEphemerisSource.centerOf?.(801)).toBe(899)
+	const triton = relativeEphemerisState(analyticalEphemerisSource, 801, 899, TIME)
+	expect(vecLength(triton[0]) * AU_KM).toBeCloseTo(354759, 3)
+})
+
+test('interpolated Pluto and Charon follow the analytical source', () => {
+	const interpolated = interpolatedEphemerisSource(analyticalEphemerisSource)
+	for (const naif of [999, 901]) expect(vecDistance(interpolated.state(naif, TIME)[0], analyticalEphemerisSource.state(naif, TIME)[0]) * AU_KM).toBeLessThan(0.5)
+})

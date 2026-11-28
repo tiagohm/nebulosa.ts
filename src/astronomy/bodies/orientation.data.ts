@@ -8,8 +8,10 @@ import type { PeriodicTerm, RotationElements } from './orientation'
 // optional periodic corrections whose arguments are linear in T. Angles are stored in radians.
 //
 // Provenance and precision: the linear pole/W models reproduce the bodies to ~0.1 deg over the modern
-// era. Sun, planet, and Moon tables are included. Jupiter's pole periodic terms (Ja..Je), Neptune's
-// term (N), and the Moon's periodic model are part of those tables. Mercury's small periodic W terms
+// era. Sun, planet, Moon, Triton, and Pluto tables are included. Jupiter's pole periodic terms (Ja..Je),
+// Neptune's term (N), Triton's series in N7, and the Moon's periodic model are part of those tables. Pluto
+// follows the right-hand rule of the dwarf planets since 2009: its pole is the positive pole and its rate is
+// positive. Mercury's small periodic W terms
 // (arguments linear in d, ~0.01 deg) and the Mars 2015 periodic refinements are intentionally omitted
 // and noted on those entries.
 
@@ -191,4 +193,36 @@ export const NEPTUNE_ROTATION: RotationElements = {
 	poleRaTerms: [{ amplitude: 0.7 * DEG2RAD, argConstant: NEPTUNE_N, argRate: NEPTUNE_N_RATE, cosine: false }],
 	poleDecTerms: [{ amplitude: -0.51 * DEG2RAD, argConstant: NEPTUNE_N, argRate: NEPTUNE_N_RATE, cosine: true }],
 	primeMeridianTerms: [{ amplitude: -0.48 * DEG2RAD, argConstant: NEPTUNE_N, argRate: NEPTUNE_N_RATE, cosine: false }],
+}
+
+// Neptune's precession angle N7 and its rate (rad per Julian century), which carries Triton's series.
+const NEPTUNE_N7 = 177.85 * DEG2RAD
+const NEPTUNE_N7_RATE = 52.316 * DEG2RAD
+
+// A term of Triton's series in k·N7 with an amplitude in degrees.
+function tritonTerm(k: number, amplitude: number, cosine: boolean): PeriodicTerm {
+	return { amplitude: amplitude * DEG2RAD, argConstant: k * NEPTUNE_N7, argRate: k * NEPTUNE_N7_RATE, cosine }
+}
+
+// Triton (IAU WGCCRE 2015, unchanged from 2009; BODY801 of NAIF pck00011). It rotates synchronously and
+// retrograde, so the rate is negative and the prime meridian faces Neptune; the pole and the meridian precess
+// with N7, Neptune's 688-year precession, through the series in k·N7 (k = 1..9).
+export const TRITON_ROTATION: RotationElements = {
+	poleRa: [299.36 * DEG2RAD],
+	poleDec: [41.17 * DEG2RAD],
+	primeMeridian: 296.53 * DEG2RAD,
+	rotationRate: -61.2572637 * DEG2RAD,
+	poleRaTerms: [-32.35, -6.28, -2.08, -0.74, -0.28, -0.11, -0.07, -0.02, -0.01].map((amplitude, i) => tritonTerm(i + 1, amplitude, false)),
+	poleDecTerms: [22.55, 2.1, 0.55, 0.16, 0.05, 0.02, 0.01].map((amplitude, i) => tritonTerm(i + 1, amplitude, true)),
+	primeMeridianTerms: [22.25, 6.73, 2.05, 0.74, 0.28, 0.11, 0.05, 0.02, 0.01].map((amplitude, i) => tritonTerm(i + 1, amplitude, false)),
+}
+
+// Pluto (IAU WGCCRE 2015; BODY999 of NAIF pck00011). By the right-hand rule the pole is the positive pole, south of
+// the ecliptic, and the rate is positive; the prime meridian is defined as the sub-Charon meridian of the mutually
+// synchronous pair, which it follows within about 1.5 deg over 1950-2050.
+export const PLUTO_ROTATION: RotationElements = {
+	poleRa: [132.993 * DEG2RAD],
+	poleDec: [-6.163 * DEG2RAD],
+	primeMeridian: 302.695 * DEG2RAD,
+	rotationRate: 56.3625225 * DEG2RAD,
 }
