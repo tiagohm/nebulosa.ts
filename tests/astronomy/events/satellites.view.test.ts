@@ -57,3 +57,41 @@ test('a moon view of a planet without rings is consistent', () => {
 	expect(view.separation).toBeCloseTo(Math.hypot(view.east, view.north) * Math.atan(NEPTUNE_MODEL.equatorialRadius / state.distance), 9)
 	expect(view.disk).toBe(view.diskClearance > 0 ? 'clear' : view.disk)
 })
+
+test('an eccentric orbit outline spaced in eccentric anomaly keeps its periapsis curved', () => {
+	const ephemeris = uranianEphemeris(analyticalEphemerisSource)
+	const state = planetSystemState(URANUS_MODEL, ephemeris, START)
+	const basis = skyBasis(state.time, state.lineOfSight)
+	const period = 360
+	const e = 0.75
+	const semiMajor = 0.0372
+	// A Nereid-like Keplerian ellipse in the sky plane, at its apoapsis at the planet's emission instant, so the periapsis
+	// falls inside the outline.
+	const offset = (t: typeof START) => {
+		const M = Math.PI + ((t.day - state.emissionTime.day + (t.fraction - state.emissionTime.fraction)) * 2 * Math.PI) / period
+		let E = M
+		for (let i = 0; i < 50; i++) E -= (E - e * Math.sin(E) - M) / (1 - e * Math.cos(E))
+		const x = semiMajor * (Math.cos(E) - e)
+		const y = semiMajor * Math.sqrt(1 - e * e) * Math.sin(E)
+		return [basis.east[0] * x + basis.north[0] * y, basis.east[1] * x + basis.north[1] * y, basis.east[2] * x + basis.north[2] * y] as const
+	}
+	// The largest turn between consecutive segments of an outline (radians).
+	const sharpest = (outline: { readonly east: readonly number[]; readonly north: readonly number[] }) => {
+		let largest = 0
+		for (let k = 1; k < outline.east.length - 1; k++) {
+			const a = Math.atan2(outline.north[k] - outline.north[k - 1], outline.east[k] - outline.east[k - 1])
+			const b = Math.atan2(outline.north[k + 1] - outline.north[k], outline.east[k + 1] - outline.east[k])
+			largest = Math.max(largest, Math.abs(Math.atan2(Math.sin(b - a), Math.cos(b - a))))
+		}
+		return largest
+	}
+
+	const timed = satelliteOrbitOutline(URANUS_MODEL, ephemeris, state, basis, 'titania', period, { offset })
+	const spaced = satelliteOrbitOutline(URANUS_MODEL, ephemeris, state, basis, 'titania', period, { offset, anomaly: { eccentricity: e, eccentricAnomaly: Math.PI } })
+	expect(spaced.east.length).toBe(49)
+	expect(spaced.east[48]).toBeCloseTo(spaced.east[0], 6)
+	expect(spaced.north[48]).toBeCloseTo(spaced.north[0], 6)
+	// Evenly timed samples jump across the periapsis; samples even in eccentric anomaly turn gently everywhere.
+	expect(sharpest(timed)).toBeGreaterThan(0.5)
+	expect(sharpest(spaced)).toBeLessThan(0.25)
+})

@@ -1,3 +1,4 @@
+import { TAU } from '../../core/constants'
 import { type Vec3, vecAngle, vecDot, vecMinus } from '../../math/linear-algebra/vec3'
 import type { Angle } from '../../math/units/angle'
 import type { SatelliteEphemeris } from '../ephemeris/satellites'
@@ -125,21 +126,52 @@ export interface SatelliteOrbitOutline {
 	readonly depth: readonly number[]
 }
 
+// The Keplerian spacing of an apparent orbit's samples: the moon's osculating eccentricity and its eccentric anomaly at
+// the planet's emission instant.
+export interface SatelliteOrbitAnomaly {
+	// Eccentricity of the osculating orbit, in [0, 1).
+	readonly eccentricity: number
+	// Eccentric anomaly at the planet's emission instant (radians).
+	readonly eccentricAnomaly: Angle
+}
+
+// How an apparent orbit is sampled.
+export interface SatelliteOrbitOutlineOptions {
+	// Number of samples over one revolution, the first repeated at the end (ORBIT_SAMPLES by default).
+	readonly samples?: number
+	// Spaces the samples evenly in eccentric anomaly instead of time, so an eccentric orbit keeps its curvature near the
+	// periapsis, where evenly timed samples are few and the outline turns into a straight cut.
+	readonly anomaly?: SatelliteOrbitAnomaly
+	// Offset of the moon from the planet's centre at an instant (AU, ICRF), in place of the ephemeris's, such as an
+	// orbit about the system barycentre held at the barycentre's current place.
+	readonly offset?: (time: Time) => Vec3
+}
+
+// Days from the start of an outline to its sample `k` of `samples` over `period` days: evenly spaced in time, or in
+// eccentric anomaly by Kepler's equation (M − M0 = E − e·sin E − (E0 − e·sin E0)), which also ends on one period.
+function orbitSampleOffset(k: number, samples: number, period: number, anomaly: SatelliteOrbitAnomaly | undefined) {
+	if (!anomaly) return (k * period) / samples
+	const { eccentricity: e, eccentricAnomaly: start } = anomaly
+	const E = start + (k * TAU) / samples
+	return (period * (E - e * Math.sin(E) - (start - e * Math.sin(start)))) / TAU
+}
+
 // Samples the apparent orbit of a moon over one revolution of `period` days from the planet's emission instant of
-// `state`, `samples` evenly spaced offsets (48 by default, the first repeated at the end so the outline closes). Each
-// sample is the moon's planetocentric offset at its instant projected on the sky of `state` and `basis`, so the
-// outline is the path the moon would trace on the current sky, the planet held at its current place; the light time
-// across the system is neglected. Uses the ephemeris's planetocentric offsets when it has them, which needs no
-// planetary evaluation.
-export function satelliteOrbitOutline<B extends string, M extends B>(model: PlanetModel<B, M>, ephemeris: SatelliteEphemeris<NoInfer<B> | 'sun' | 'earth', NoInfer<M>, unknown>, state: PlanetSystemState, basis: SkyBasis, moon: M, period: number, samples: number = ORBIT_SAMPLES): SatelliteOrbitOutline {
+// `state`: `options.samples` offsets (48 by default, the first repeated at the end so the outline closes), evenly
+// spaced in time or, with `options.anomaly`, in eccentric anomaly. Each sample is the moon's planetocentric offset at
+// its instant (or `options.offset`'s) projected on the sky of `state` and `basis`, so the outline is the path the moon
+// would trace on the current sky, the planet held at its current place; the light time across the system is
+// neglected. Uses the ephemeris's planetocentric offsets when it has them, which needs no planetary evaluation.
+export function satelliteOrbitOutline<B extends string, M extends B>(model: PlanetModel<B, M>, ephemeris: SatelliteEphemeris<NoInfer<B> | 'sun' | 'earth', NoInfer<M>, unknown>, state: PlanetSystemState, basis: SkyBasis, moon: M, period: number, options: SatelliteOrbitOutlineOptions = {}): SatelliteOrbitOutline {
 	const a = model.equatorialRadius
+	const samples = options.samples ?? ORBIT_SAMPLES
 	const east: number[] = []
 	const north: number[] = []
 	const depth: number[] = []
 
 	for (let k = 0; k <= samples; k++) {
-		const time = timeShift(state.emissionTime, (k * period) / samples)
-		const offset = ephemeris.planetocentric?.(moon, time) ?? vecMinus(ephemeris.position(moon, time), ephemeris.position(model.planet, time))
+		const time = timeShift(state.emissionTime, orbitSampleOffset(k, samples, period, options.anomaly))
+		const offset = options.offset?.(time) ?? ephemeris.planetocentric?.(moon, time) ?? vecMinus(ephemeris.position(moon, time), ephemeris.position(model.planet, time))
 		const [x, y] = skyOffset(basis, state.earth, state.planet, state.distance, a, offset)
 		east.push(x)
 		north.push(y)
