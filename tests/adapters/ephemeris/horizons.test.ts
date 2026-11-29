@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from 'bun:test'
-import { elements, type ObserverWithOsculatingElements, type ObserverWithTLE, observer, Quantity, spkFile, vector } from '../../../src/adapters/ephemeris/horizons'
+import { elements, HorizonsUnavailableError, type ObserverWithOsculatingElements, type ObserverWithTLE, observer, Quantity, spkFile, vector } from '../../../src/adapters/ephemeris/horizons'
 import { readDaf } from '../../../src/astronomy/ephemeris/kernels/daf'
 import { extendedPermanentAsteroidNumber } from '../../../src/astronomy/ephemeris/kernels/naif'
 import { readSpk } from '../../../src/astronomy/ephemeris/kernels/spk'
@@ -297,6 +297,27 @@ JPL/DASTCOM            Small-body Index Search Results     2026-Nov-19 07:18:08
 	} finally {
 		fetch.mockRestore()
 	}
+})
+
+test('requests go through the client of the options, and an answer that is no answer rejects', async () => {
+	const requests: { url: string; headers?: HeadersInit }[] = []
+	const answers = [new Response('<html>Service Unavailable</html>', { status: 503, headers: { 'Retry-After': '120' } }), new Response('Cannot read "COMMAND"', { status: 400 }), Response.json({ error: 'Cannot find object' }, { status: 400 })]
+	const fetch = (url: string, init: { readonly headers?: HeadersInit }) => {
+		requests.push({ url, headers: init.headers })
+		return Promise.resolve(answers.shift()!)
+	}
+
+	const options = { headers: { 'User-Agent': 'test' }, fetch }
+	const unavailable = await observer('499', 'geo', undefined, START_TIME, END_TIME, undefined, options).catch((error: unknown) => error)
+	expect(unavailable).toBeInstanceOf(HorizonsUnavailableError)
+	expect(unavailable).toMatchObject({ status: 503 })
+
+	// A 400 says why Horizons refused the request: no table, no failure of the service.
+	expect(await observer('?', 'geo', undefined, START_TIME, END_TIME, undefined, options)).toEqual([])
+	expect(await spkFile(1, START_TIME, END_TIME, undefined, options)).toEqual({ error: 'Cannot find object' })
+	expect(requests).toHaveLength(3)
+	expect(requests[0].url).toStartWith('https://ssd.jpl.nasa.gov/api/horizons.api?format=text&')
+	expect(requests[0].headers).toEqual({ 'User-Agent': 'test' })
 })
 
 function expectCsvRow(row: CsvRow, expected: readonly (string | number | null)[]) {

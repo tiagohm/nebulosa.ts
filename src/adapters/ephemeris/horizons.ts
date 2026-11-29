@@ -85,6 +85,20 @@ export type HorizonsQueryParameterKey = keyof HorizonsEphemerisSpecificParameter
 // A bag of Horizons query parameters keyed by parameter name.
 export type HorizonsQueryParameters = Record<HorizonsQueryParameterKey, unknown>
 
+// HTTP client of the requests of a call: the global fetch, or one that queues, paces, or identifies the requests of an
+// application. It answers the response of the Horizons URL it is given, or rejects as fetch does.
+export type HorizonsFetch = (url: string, init: { readonly signal?: AbortSignal; readonly headers?: HeadersInit }) => Promise<Response>
+
+// Failure of Horizons to answer a request: an HTTP status that is neither a success nor the 400 whose body says why the
+// request was refused, such as a 503 while the service is busy or in maintenance. The request may succeed later.
+export class HorizonsUnavailableError extends Error {
+	// Creates the error of the HTTP `status` Horizons answered.
+	constructor(readonly status: number) {
+		super(`Horizons answered HTTP ${status}`)
+		this.name = 'HorizonsUnavailableError'
+	}
+}
+
 // High-level options shared by the observer/vector/elements helpers, mapped into Horizons parameters.
 export interface ObserverVectorElementsOptions extends Pick<ReadCsvOptions, 'skipFirstLine'> {
 	stepSize?: number
@@ -107,6 +121,8 @@ export interface ObserverVectorElementsOptions extends Pick<ReadCsvOptions, 'ski
 	timeOfPeriapsisType?: TimeOfPeriapsisType
 	// Extra HTTP headers of every request of the call, such as the User-Agent JPL asks of automated clients.
 	headers?: HeadersInit
+	// HTTP client of every request of the call; the global fetch when absent.
+	fetch?: HorizonsFetch
 }
 
 // Orbit anomaly specified by perihelion distance and time.
@@ -345,10 +361,13 @@ const DEFAULT_OVE_OPTIONS: Required<ObserverVectorElementsOptions> = {
 	timeZone: '',
 	timeOfPeriapsisType: 'ABSOLUTE',
 	headers: {},
+	// The global fetch, looked up at each request.
+	fetch: (url, init) => fetch(url, init),
 }
 
 // Requests an observer-table ephemeris (apparent/astrometric quantities) for `input` (a target name,
-// osculating elements, or TLE) over [startTime, endTime] and returns the parsed CSV rows.
+// osculating elements, or TLE) over [startTime, endTime] and returns the parsed CSV rows, none when Horizons answers
+// without a table. Rejects with HorizonsUnavailableError when Horizons does not answer, as the other requests do.
 export async function observer(
 	input: string | ObserverWithOsculatingElements | ObserverWithTLE,
 	center: ObserverSiteCenter,
@@ -377,7 +396,7 @@ export async function vector(input: string | ObserverWithOsculatingElements | Ob
 	makeParametersFromStartAndStopTime(parameters, startTime, endTime)
 	makeParametersFromOptions(parameters, options)
 	parameters.CSV_FORMAT = 'YES'
-	const response = await makeRequestAndGetResponse(parameters, 'text', signal, options.headers)
+	const response = await makeRequestAndGetResponse(parameters, 'text', signal, options)
 	const identification = identifyTable(await response.text())
 	if (identification?.kind === 'ephemeris') return parseEphemerisTable(identification, options)
 	return await makeRequestAndGetResponseWithRetry(input, startTime, parameters, options, signal)
@@ -400,12 +419,12 @@ export async function elements(input: string | ObserverWithOsculatingElements | 
 // its fragments, generates no kernel: Horizons lists the records instead. The request is then sent once
 // more for the apparition closest before startTime and without fragments, as observer, vector, and
 // elements requests do; the answer of that second request is returned whatever it is.
-export async function spkFile(id: number, startTime: Temporal | Time, endTime: Temporal | Time, signal?: AbortSignal, options: Pick<ObserverVectorElementsOptions, 'headers'> = {}) {
+export async function spkFile(id: number, startTime: Temporal | Time, endTime: Temporal | Time, signal?: AbortSignal, options: Pick<ObserverVectorElementsOptions, 'headers' | 'fetch'> = {}) {
 	const parameters = structuredClone(DEFAULT_SPK_PARAMETERS) as HorizonsQueryParameters
 	const command = `DES=${id};`
 	parameters.COMMAND = command
 	makeParametersFromStartAndStopTime(parameters, startTime, endTime)
-	const file = await requestSpkFile(parameters, signal, options.headers)
+	const file = await requestSpkFile(parameters, signal, options)
 	if (file.spk || !file.result) return file
 
 	const identification = identifyTable(file.result)
@@ -413,12 +432,12 @@ export async function spkFile(id: number, startTime: Temporal | Time, endTime: T
 	if (retryPlan === undefined) return file
 
 	parameters.COMMAND = retryCommand(command, retryPlan, startTime)
-	return await requestSpkFile(parameters, signal, options.headers)
+	return await requestSpkFile(parameters, signal, options)
 }
 
 // Sends an SPK-file request and reads its JSON answer.
-async function requestSpkFile(parameters: HorizonsQueryParameters, signal?: AbortSignal, headers?: HeadersInit) {
-	const response = await makeRequestAndGetResponse(parameters, 'json', signal, headers)
+async function requestSpkFile(parameters: HorizonsQueryParameters, signal: AbortSignal | undefined, options: Pick<ObserverVectorElementsOptions, 'headers' | 'fetch'>) {
+	const response = await makeRequestAndGetResponse(parameters, 'json', signal, options)
 	return (await response.json()) as SpkFile
 }
 
@@ -431,7 +450,7 @@ function retryCommand(input: string, retryPlan: HorizonsRetryPlan, time: Tempora
 }
 
 async function makeRequestAndGetResponseWithRetry(input: string | ObserverWithOsculatingElements | ObserverWithTLE, time: Temporal | Time, parameters: HorizonsQueryParameters, options: ObserverVectorElementsOptions, signal?: AbortSignal) {
-	const response = await makeRequestAndGetResponse(parameters, 'text', signal, options.headers)
+	const response = await makeRequestAndGetResponse(parameters, 'text', signal, options)
 	const identification = identifyTable(await response.text())
 
 	if (identification?.kind === 'ephemeris') return parseEphemerisTable(identification, options)
@@ -440,7 +459,7 @@ async function makeRequestAndGetResponseWithRetry(input: string | ObserverWithOs
 
 		if (retryPlan !== undefined) {
 			makeParametersFromInput(parameters, retryCommand(input, retryPlan, time))
-			const response = await makeRequestAndGetResponse(parameters, 'text', signal, options.headers)
+			const response = await makeRequestAndGetResponse(parameters, 'text', signal, options)
 			const identification = identifyTable(await response.text())
 			if (identification?.kind === 'ephemeris') return parseEphemerisTable(identification, options)
 		}
@@ -599,10 +618,15 @@ function formatTimeZone(minutes: number) {
 	return `${sign}${h.toFixed(0).padStart(2, '0')}:${(m % 60).toFixed(0).padStart(2, '0')}`
 }
 
-// Builds the request URL from the parameters and fetches the response in the given format.
-function makeRequestAndGetResponse(parameters: HorizonsQueryParameters, format: OutputFormat, signal?: AbortSignal, headers?: HeadersInit) {
+// Builds the request URL from the parameters and fetches the response in the given format with the client and headers of
+// the options. Rejects with HorizonsUnavailableError, the body discarded, when Horizons answers neither a success nor a
+// 400, whose body says why the request was refused and is read as an answer.
+async function makeRequestAndGetResponse(parameters: HorizonsQueryParameters, format: OutputFormat, signal: AbortSignal | undefined, { headers, fetch: client = DEFAULT_OVE_OPTIONS.fetch }: Pick<ObserverVectorElementsOptions, 'headers' | 'fetch'>) {
 	const query = makeQueryFromParameters(parameters)
-	return fetch(`${HORIZONS_BASE_URL}?format=${format}&${query}`, { signal, headers })
+	const response = await client(`${HORIZONS_BASE_URL}?format=${format}&${query}`, { signal, headers })
+	if (response.ok || response.status === 400) return response
+	await response.body?.cancel()
+	throw new HorizonsUnavailableError(response.status)
 }
 
 // Marker line beginning the ephemeris data block in the text response.
