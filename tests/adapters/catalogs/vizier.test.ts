@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { VizierGaiaCatalog, vizierQuery } from '../../../src/adapters/catalogs/vizier'
-import { arcmin, formatDEC, formatRA, toDeg, toMas } from '../../../src/math/units/angle'
+import { arcmin, deg, formatDEC, formatRA, toDeg, toMas } from '../../../src/math/units/angle'
 import { toKilometerPerSecond } from '../../../src/math/units/velocity'
 import { isNetworkTestSkipped } from '../../util'
 
@@ -72,6 +72,39 @@ test('VizierGaiaCatalog skips rows with missing required numeric columns', async
 		await withMockVizierGaiaCatalog([row], async (catalog) => {
 			expect(await catalog.get('1')).toBeUndefined()
 		})
+	}
+})
+
+test('VizierGaiaCatalog pushes the cone and its limit to VizieR', async () => {
+	const rows = ['1\t10\t41\t9\t\t\t', '2\t10.1\t41\t11\t\t\t']
+
+	await withMockVizierGaiaCatalog(rows, async (catalog, queries) => {
+		const stars = await catalog.queryRegion({ kind: 'cone', centerRA: deg(10), centerDEC: deg(41), radius: deg(0.5), magnitudeMax: 15, limit: 2 })
+
+		expect(stars.map((e) => e.id)).toEqual(['1', '2'])
+		expect(queries[0]).toStartWith('SELECT TOP 2 Source')
+		expect(queries[0]).toContain("1=CONTAINS(POINT('ICRS', RAJ2000, DEJ2000), CIRCLE('ICRS', 10, 41, 0.5))")
+		expect(queries[0]).toContain('Gmag <= 15')
+	})
+})
+
+test('VizierGaiaCatalog fetches a region other than a cone whole', async () => {
+	await withMockVizierGaiaCatalog([], async (catalog, queries) => {
+		await catalog.queryRegion({ kind: 'box', minRA: deg(10), maxRA: deg(11), minDEC: deg(40), maxDEC: deg(41), limit: 2 })
+
+		expect(queries[0]).not.toContain('TOP')
+		expect(queries[0]).not.toContain('CONTAINS')
+	})
+})
+
+test('VizierGaiaCatalog rejects a region when VizieR fails', async () => {
+	const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('error', { status: 500 }) })
+
+	try {
+		const catalog = new VizierGaiaCatalog({ baseUrl: `http://127.0.0.1:${server.port}/`, timeout: 1000 })
+		await expect(catalog.queryCone(deg(10), deg(41), deg(0.5))).rejects.toThrow('VizieR Gaia DR3 query failed')
+	} finally {
+		await server.stop(true)
 	}
 })
 

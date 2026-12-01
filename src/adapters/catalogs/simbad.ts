@@ -1,12 +1,13 @@
 import { BaseStarCatalog, type NormalizedStarCatalogQuery, type StarCatalogEntry, type StarCatalogRaDecBox } from '../../catalogs/stars/catalog'
 import { type CsvRow, type ReadCsvOptions, readCsv, TSV_DELIMITER } from '../../io/csv'
-import { type Angle, deg, mas, toDeg } from '../../math/units/angle'
+import { type Angle, arcmin, deg, mas, toDeg } from '../../math/units/angle'
 import { kilometerPerSecond } from '../../math/units/velocity'
 
 // SIMBAD TAP/ADQL catalog adapter: runs ADQL queries against the SIMBAD sync TAP endpoint (returning
 // parsed TSV rows), exposes the SIMBAD object-type taxonomy with id/code lookups, and implements the
-// generic StarCatalog contract over SIMBAD's `basic`/`allfluxes` tables. Positions are J2000; proper
-// motion is converted from μα·cosδ to ERFA's dα/dt; angles are radians on the public surface.
+// generic StarCatalog contract over SIMBAD's `basic`/`allfluxes` tables, plus a cone search of every object type with
+// its main identifier and angular size. Positions are J2000; proper motion is converted from μα·cosδ to ERFA's dα/dt;
+// angles are radians on the public surface.
 
 // https://simbad.cds.unistra.fr/simbad/sim-tap/
 
@@ -334,6 +335,117 @@ export class SimbadCatalog extends BaseStarCatalog<SimbadCatalogEntry> {
 		const top = limit && limit > 0 ? `TOP ${Math.trunc(limit)} ` : ''
 		const query = `SELECT ${top}${SIMBAD_COLUMNS} FROM basic b JOIN allfluxes f ON f.oidref = b.oid WHERE ${where} ORDER BY V ASC, oid ASC` // NOTE: order by doesn't support tables
 		return await simbadQuery(query, this.options)
+	}
+}
+
+// Options of a SIMBAD cone search.
+export interface SimbadConeSearchOptions extends Pick<SimbadQueryOptions, 'baseUrl' | 'timeout' | 'signal' | 'headers'> {
+	// Faintest magnitude kept; objects without a magnitude are kept only when SIMBAD gives them an angular size.
+	readonly magnitudeLimit?: number
+	// Most objects returned, the brightest ones, pushed to the service as TOP; unbounded when absent.
+	readonly limit?: number
+}
+
+// One object of a SIMBAD cone search: any object type, with its main identifier and, for an extended object, its size.
+export interface SimbadObject {
+	// SIMBAD internal object id (oid).
+	readonly id: number
+	// Main identifier, with runs of spaces collapsed and the "NAME " prefix of a proper name dropped, such as "M 31" or
+	// "Andromeda Galaxy".
+	readonly name: string
+	// SIMBAD short object-type code, when present.
+	readonly type?: SimbadObjectCode
+	// ICRS right ascension at J2000, radians.
+	readonly rightAscension: Angle
+	// ICRS declination at J2000, radians.
+	readonly declination: Angle
+	// Magnitude in the V band, else G, else B; absent when SIMBAD has none of them.
+	readonly magnitude?: number
+	// Proper motion in right ascension (dα/dt, not μα·cosδ), radians per Julian year.
+	readonly pmRA?: Angle
+	// Proper motion in declination, radians per Julian year.
+	readonly pmDEC?: Angle
+	// Parallax, radians.
+	readonly parallax?: Angle
+	// Radial velocity, velocity unit (AU/day).
+	readonly rv?: number
+	// Angular size along the major axis, radians.
+	readonly majorAxis?: Angle
+	// Angular size along the minor axis, radians.
+	readonly minorAxis?: Angle
+	// Position angle of the major axis, east of north, radians.
+	readonly orientation?: Angle
+}
+
+// Columns of a SIMBAD cone search: identity, J2000 position, the V, G, and B magnitudes, motion, and size.
+const SIMBAD_CONE_COLUMNS = 'b.oid, b.main_id, b.otype, b.ra, b.dec, f.V, f.G, f.B, b.pmra, b.pmdec, b.plx_value, b.rvz_radvel, b.galdim_majaxis, b.galdim_minaxis, b.galdim_angle'
+
+// Prefix SIMBAD gives the main identifier of an object known by a proper name.
+const SIMBAD_NAME_PREFIX = 'NAME '
+
+// Searches every SIMBAD object whose J2000 position lies within `radius` of (`rightAscension`, `declination`), all in
+// radians. An object is kept when its V magnitude, else its G, else its B, is at most the magnitude limit, or when it
+// has none of them but an angular size (a galaxy or a nebula SIMBAD never measured in those bands); without a limit
+// every object with one of those magnitudes or a size is kept. SIMBAD's ADQL has no COALESCE, so the objects come
+// ordered by V, then those without V by G, then by B, then those without a magnitude: a limit keeps the brightest in V
+// first. Performs one network request and rejects when the service fails or `signal` aborts, so a failure is never
+// taken for an empty field.
+export async function simbadConeSearch(rightAscension: Angle, declination: Angle, radius: Angle, { magnitudeLimit, limit, ...options }: SimbadConeSearchOptions = {}): Promise<readonly SimbadObject[]> {
+	const top = limit !== undefined && limit > 0 ? `TOP ${Math.trunc(limit)} ` : ''
+	const bound = magnitudeLimit === undefined ? 'IS NOT NULL' : `<= ${magnitudeLimit}`
+	const measured = `(f.V ${bound} OR (f.V IS NULL AND f.G ${bound}) OR (f.V IS NULL AND f.G IS NULL AND f.B ${bound}) OR (f.V IS NULL AND f.G IS NULL AND f.B IS NULL AND b.galdim_majaxis IS NOT NULL))`
+	const where = `1=CONTAINS(POINT('ICRS', b.ra, b.dec), CIRCLE('ICRS', ${toDeg(rightAscension)}, ${toDeg(declination)}, ${toDeg(radius)})) AND ${measured}`
+	// NOTE: ORDER BY takes the bare column names, not the table aliases.
+	const query = `SELECT ${top}${SIMBAD_CONE_COLUMNS} FROM basic b LEFT JOIN allfluxes f ON f.oidref = b.oid WHERE ${where} ORDER BY V ASC, G ASC, B ASC, oid ASC`
+	const rows = await simbadQuery(query, { ...options, skipFirstLine: true, forceTrim: true })
+	if (!rows) throw new Error('SIMBAD cone search failed')
+
+	const objects: SimbadObject[] = []
+
+	for (const row of rows) {
+		const object = parseSimbadConeRow(row)
+		if (object) objects.push(object)
+	}
+
+	return objects
+}
+
+// Parses a raw row of a SIMBAD cone search; undefined when its id or position is missing.
+function parseSimbadConeRow(row: Readonly<CsvRow>): SimbadObject | undefined {
+	const [id, mainId, type, ra, dec, v, g, b, pmRaCosDecMasYr, pmDecMasYr, plx, radialVelocityKmS, majorAxisArcmin, minorAxisArcmin, angleDeg] = row
+	const objectId = parseSimbadObjectId(id)
+	const rawRightAscension = parseSimbadNumber(ra)
+	const rawDeclination = parseSimbadNumber(dec)
+	if (objectId === undefined || rawRightAscension === undefined || rawDeclination === undefined) return undefined
+
+	const rightAscension = deg(rawRightAscension)
+	const declination = deg(rawDeclination)
+	const collapsed = mainId?.trim().replaceAll(/\s+/g, ' ') ?? ''
+	const name = (collapsed.startsWith(SIMBAD_NAME_PREFIX) ? collapsed.slice(SIMBAD_NAME_PREFIX.length) : collapsed) || `SIMBAD ${objectId}`
+	const rawMagnitude = parseSimbadNumber(v) ?? parseSimbadNumber(g) ?? parseSimbadNumber(b)
+	const rawPmRA = parseSimbadNumber(pmRaCosDecMasYr)
+	const rawPmDEC = parseSimbadNumber(pmDecMasYr)
+	const rawParallax = parseSimbadNumber(plx)
+	const rawRadialVelocity = parseSimbadNumber(radialVelocityKmS)
+	const rawMajorAxis = parseSimbadNumber(majorAxisArcmin)
+	const rawMinorAxis = parseSimbadNumber(minorAxisArcmin)
+	const rawAngle = parseSimbadNumber(angleDeg)
+	const cosDec = Math.cos(declination)
+
+	return {
+		id: objectId,
+		name,
+		...(type && { type: type as SimbadObjectCode }),
+		rightAscension,
+		declination,
+		...(rawMagnitude !== undefined && { magnitude: rawMagnitude }),
+		...(rawPmRA !== undefined && Math.abs(cosDec) > SIMBAD_PM_COS_DEC_EPSILON && { pmRA: mas(rawPmRA / cosDec) }),
+		...(rawPmDEC !== undefined && { pmDEC: mas(rawPmDEC) }),
+		...(rawParallax !== undefined && { parallax: mas(rawParallax) }),
+		...(rawRadialVelocity !== undefined && { rv: kilometerPerSecond(rawRadialVelocity) }),
+		...(rawMajorAxis !== undefined && rawMajorAxis > 0 && { majorAxis: arcmin(rawMajorAxis) }),
+		...(rawMinorAxis !== undefined && rawMinorAxis > 0 && { minorAxis: arcmin(rawMinorAxis) }),
+		...(rawAngle !== undefined && { orientation: deg(rawAngle) }),
 	}
 }
 

@@ -14039,7 +14039,7 @@ for (const row of moon.rows) console.log(row.designation, row.calendarDate, row.
 
 Gaia DR3 (2022) is the astrometric catalog of the ESA Gaia mission, with positions, proper motions, parallaxes and G-band magnitudes of about 1.8 billion sources; it is the reference for plate solving, field star lists and astrometric calibration. VizieR publishes it as the table `I/355/gaiadr3`, which besides the positions at the Gaia epoch 2016.0 carries positions propagated to the epoch J2000.
 
-`VizierGaiaCatalog` is a star catalog (see [Star Catalog Interface and Spatial Query](#star-catalog-interface-and-spatial-query)) over that table, queried remotely through [VizieR TAP Queries](#vizier-tap-queries). Its entries have the J2000 positions as VizieR gives them (epoch 2000, ICRS, radians), the G magnitude, the proper motion as dα/dt and dδ/dt in radians per year (the published μα·cos δ divided by cos δ), and the radial velocity when known; there is no parallax, and a source without a G magnitude never appears. A region is answered by a single request, so the row limit of the service can truncate a large or crowded region.
+`VizierGaiaCatalog` is a star catalog (see [Star Catalog Interface and Spatial Query](#star-catalog-interface-and-spatial-query)) over that table, queried remotely through [VizieR TAP Queries](#vizier-tap-queries). Its entries have the J2000 positions as VizieR gives them (epoch 2000, ICRS, radians), the G magnitude, the proper motion as dα/dt and dδ/dt in radians per year (the published μα·cos δ divided by cos δ), and the radial velocity when known; there is no parallax, and a source without a G magnitude never appears. A region is answered by a single request, so the row limit of the service can truncate a large or crowded region; the `limit` of a cone is applied by the service, which keeps the brightest sources, and a failed request rejects instead of answering an empty region.
 
 ```ts
 import { VizierGaiaCatalog } from 'nebulosa/src/adapters/catalogs/vizier'
@@ -14372,6 +14372,21 @@ for (const row of rows) {
 
 // Any ADQL query: CSV columns and records keyed by column name.
 const { columns, records } = await exoplanetArchiveTapQuery("SELECT pl_name, pl_orbper FROM pscomppars WHERE hostname = 'TRAPPIST-1'")
+```
+
+### SIMBAD Cone Search
+
+Identifying what a field holds needs more than stars: galaxies, nebulae, clusters and other objects, by the name an astronomer recognizes, and for an extended object the size and orientation to outline it. SIMBAD gives each object a main identifier (a proper name is stored with the prefix `NAME`), a type, and, for a galaxy or a nebula, the angular size of its major and minor axes and their position angle; many such objects have no V magnitude, but one in another band, or none at all.
+
+`simbadConeSearch` lists the objects of every type in a cone with the main identifier (proper names without their prefix), the type code (see [SIMBAD Object Types](#simbad-object-types)), the J2000 position, the first magnitude of the V, G and B bands, the motion, and the size. An object without any of those magnitudes is kept only when it has a size, which keeps the faint galaxies and nebulae and leaves out the many sources SIMBAD knows only from surveys in other wavelengths. The magnitude limit and the row limit are applied by the service; its ADQL cannot pick the first known magnitude, so the objects come ordered by V, then the others by G, then by B, and a row limit keeps those measured in V first. A failed request rejects instead of answering an empty field. Use [SIMBAD Star Catalog](#simbad-star-catalog) for stars as a star catalog.
+
+```ts
+import { simbadConeSearch } from 'nebulosa/src/adapters/catalogs/simbad'
+import { arcmin, deg, toArcmin } from 'nebulosa/src/math/units/angle'
+
+// The 200 brightest objects to magnitude 14 within 30 arcminutes of M 31 (radians), with names, types and sizes.
+const objects = await simbadConeSearch(deg(10.6847), deg(41.269), arcmin(30), { magnitudeLimit: 14, limit: 200, timeout: 30000 })
+for (const object of objects) console.log(object.name, object.type, object.magnitude, object.majorAxis && toArcmin(object.majorAxis)) // size in arcminutes
 ```
 
 ### SIMBAD Object Types

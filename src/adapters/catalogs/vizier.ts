@@ -80,10 +80,12 @@ export class VizierGaiaCatalog extends BaseStarCatalog<VizierGaiaCatalogEntry> {
 		return rows?.length ? parseVizierGaiaCatalogRow(rows[0]) : undefined
 	}
 
-	// Streams Gaia DR3 candidates intersecting the normalized coarse boxes.
+	// Streams Gaia DR3 candidates intersecting the normalized coarse boxes, brightest first. A cone is matched exactly by
+	// the service, so its limit is pushed to it as TOP; another region is cut by its exact shape on the client after the
+	// coarse boxes, so it is fetched whole. Rejects when the service fails, so a failure is never taken for an empty region.
 	protected async *streamCandidateEntries(query: NormalizedStarCatalogQuery): AsyncIterable<VizierGaiaCatalogEntry> {
-		const rows = await this.#query(buildVizierGaiaWhere(query))
-		if (!rows?.length) return
+		const rows = await this.#query(buildVizierGaiaWhere(query), query.kind === 'cone' ? query.limit : undefined)
+		if (!rows) throw new Error('VizieR Gaia DR3 query failed')
 
 		for (const row of rows) {
 			const entry = parseVizierGaiaCatalogRow(row)
@@ -145,6 +147,11 @@ function parseVizierGaiaCatalogRow(row: Readonly<CsvRow>): VizierGaiaCatalogEntr
 // Builds the ADQL predicate for a normalized query.
 function buildVizierGaiaWhere(query: NormalizedStarCatalogQuery) {
 	const constraints = [buildVizierGaiaGeometryConstraint(query.preselectionBoxes)]
+
+	if (query.kind === 'cone') {
+		constraints.push(`1=CONTAINS(POINT('ICRS', RAJ2000, DEJ2000), CIRCLE('ICRS', ${toDeg(query.centerRA)}, ${toDeg(query.centerDEC)}, ${toDeg(query.radius)}))`)
+	}
+
 	const magnitudeConstraint = buildVizierGaiaMagnitudeConstraint(query)
 
 	if (magnitudeConstraint) {

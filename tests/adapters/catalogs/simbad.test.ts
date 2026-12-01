@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { SimbadCatalog, simbadQuery } from '../../../src/adapters/catalogs/simbad'
+import { SimbadCatalog, simbadConeSearch, simbadQuery } from '../../../src/adapters/catalogs/simbad'
 import { arcmin, deg, formatDEC, formatRA, toDeg, toMas } from '../../../src/math/units/angle'
 import { toKilometerPerSecond } from '../../../src/math/units/velocity'
 import { isNetworkTestSkipped } from '../../util'
@@ -93,6 +93,111 @@ test('SimbadCatalog paginates regional candidate queries', async () => {
 		expect(queries[0]).toContain("CONTAINS(POINT('ICRS'")
 		expect(queries[1]).toContain('b.oid > 49999')
 	})
+})
+
+async function withMockSimbadService<T>(response: () => Response, callback: (baseUrl: string, queries: string[]) => Promise<T> | T) {
+	const queries: string[] = []
+	const server = Bun.serve({
+		hostname: '127.0.0.1',
+		port: 0,
+		async fetch(request) {
+			const query = (await request.formData()).get('query')
+			queries.push(typeof query === 'string' ? query : '')
+			return response()
+		},
+	})
+
+	try {
+		return await callback(`http://127.0.0.1:${server.port}/`, queries)
+	} finally {
+		await server.stop(true)
+	}
+}
+
+const SIMBAD_CONE_HEADER = 'oid\tmain_id\totype\tra\tdec\tV\tG\tB\tpmra\tpmdec\tplx_value\trvz_radvel\tgaldim_majaxis\tgaldim_minaxis\tgaldim_angle'
+
+test('simbadConeSearch pushes the cone, magnitude, and limit to SIMBAD', async () => {
+	await withMockSimbadService(
+		() => new Response(SIMBAD_CONE_HEADER),
+		async (baseUrl, queries) => {
+			expect(await simbadConeSearch(deg(10), deg(41), deg(0.5), { baseUrl, magnitudeLimit: 14, limit: 100 })).toEqual([])
+			expect(queries[0]).toStartWith('SELECT TOP 100 b.oid, b.main_id, b.otype')
+			expect(queries[0]).toContain("1=CONTAINS(POINT('ICRS', b.ra, b.dec), CIRCLE('ICRS', 10, 41, 0.5))")
+			expect(queries[0]).toContain('(f.V <= 14 OR (f.V IS NULL AND f.G <= 14) OR (f.V IS NULL AND f.G IS NULL AND f.B <= 14) OR (f.V IS NULL AND f.G IS NULL AND f.B IS NULL AND b.galdim_majaxis IS NOT NULL))')
+			expect(queries[0]).toContain('LEFT JOIN allfluxes f')
+			expect(queries[0]).not.toContain('COALESCE')
+			expect(queries[0]).toEndWith('ORDER BY V ASC, G ASC, B ASC, oid ASC')
+
+			await simbadConeSearch(deg(10), deg(41), deg(0.5), { baseUrl })
+			expect(queries[1]).toStartWith('SELECT b.oid')
+			expect(queries[1]).toContain('(f.V IS NOT NULL OR (f.V IS NULL AND f.G IS NOT NULL) OR')
+		},
+	)
+})
+
+test('simbadConeSearch parses names, types, magnitudes, motion, and sizes', async () => {
+	const rows = [
+		'1575544\tM  31\tAGN\t10.684708\t41.26875\t3.44\t\t4.36\t\t\t\t-300\t199.53\t70.79\t35',
+		'3392496\tNAME Centaurus A\tBLL\t201.365063\t-43.019112\t\t\t\t\t\t\t\t25.7\t\t',
+		'8399845\t* alf CMa\tSB*\t101.287155\t-16.716115\t-1.46\t\t-1.46\t-546.01\t-1223.07\t379.21\t-5.5\t\t\t',
+		'x\tbad\t*\t0\t0\t1\t\t\t\t\t\t\t\t\t',
+		'7\t\t*\t1\t2\t\t9.5\t10\t\t\t\t\t\t\t',
+		'8\tB only\t*\t1\t2\t\t\t11\t\t\t\t\t\t\t',
+	]
+
+	await withMockSimbadService(
+		() => new Response(`${SIMBAD_CONE_HEADER}\n${rows.join('\n')}`),
+		async (baseUrl) => {
+			const [m31, cenA, sirius, unnamed, bOnly, ...rest] = await simbadConeSearch(deg(10), deg(41), deg(1), { baseUrl })
+
+			expect(rest).toEqual([])
+			expect(m31.id).toBe(1575544)
+			expect(m31.name).toBe('M 31')
+			expect(m31.type).toBe('AGN')
+			expect(m31.magnitude).toBe(3.44)
+			expect(toDeg(m31.rightAscension)).toBeCloseTo(10.684708, 9)
+			expect(m31.majorAxis).toBeCloseTo(arcmin(199.53), 12)
+			expect(m31.minorAxis).toBeCloseTo(arcmin(70.79), 12)
+			expect(toDeg(m31.orientation!)).toBeCloseTo(35, 9)
+			expect(toKilometerPerSecond(m31.rv!)).toBeCloseTo(-300, 6)
+			expect(m31.pmRA).toBeUndefined()
+
+			expect(cenA.name).toBe('Centaurus A')
+			expect(cenA.magnitude).toBeUndefined()
+			expect(cenA.majorAxis).toBeCloseTo(arcmin(25.7), 12)
+			expect(cenA.minorAxis).toBeUndefined()
+			expect(cenA.orientation).toBeUndefined()
+
+			expect(sirius.name).toBe('* alf CMa')
+			expect(sirius.magnitude).toBe(-1.46)
+			expect(toMas(sirius.pmRA!)).toBeCloseTo(-546.01 / Math.cos(sirius.declination), 6)
+			expect(toMas(sirius.pmDEC!)).toBeCloseTo(-1223.07, 6)
+			expect(toMas(sirius.parallax!)).toBeCloseTo(379.21, 6)
+
+			expect(unnamed.name).toBe('SIMBAD 7')
+			expect(unnamed.magnitude).toBe(9.5)
+			expect(bOnly.magnitude).toBe(11)
+		},
+	)
+})
+
+test('simbadConeSearch rejects when SIMBAD fails', async () => {
+	await withMockSimbadService(
+		() => new Response('error', { status: 500 }),
+		async (baseUrl) => {
+			await expect(simbadConeSearch(deg(10), deg(41), deg(1), { baseUrl })).rejects.toThrow('SIMBAD cone search failed')
+		},
+	)
+})
+
+test.skipIf(isNetworkTestSkipped())('simbadConeSearch around M 31', async () => {
+	const objects = await simbadConeSearch(deg(10.684708), deg(41.26875), arcmin(10), { magnitudeLimit: 12, limit: 50 })
+	const m31 = objects.find((e) => e.name === 'M 31')
+
+	expect(objects.length).toBeGreaterThan(0)
+	expect(objects.length).toBeLessThanOrEqual(50)
+	expect(m31).toBeDefined()
+	expect(m31!.majorAxis).toBeGreaterThan(arcmin(100))
 })
 
 test.skipIf(isNetworkTestSkipped())('query', async () => {
