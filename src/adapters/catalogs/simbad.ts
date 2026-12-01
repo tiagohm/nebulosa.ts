@@ -340,8 +340,8 @@ export class SimbadCatalog extends BaseStarCatalog<SimbadCatalogEntry> {
 
 // Options of a SIMBAD cone search.
 export interface SimbadConeSearchOptions extends Pick<SimbadQueryOptions, 'baseUrl' | 'timeout' | 'signal' | 'headers'> {
-	// Faintest magnitude kept; an object without a magnitude is kept only when it is a galaxy or a set of galaxies with an
-	// angular size.
+	// Faintest magnitude kept; an object without a magnitude is kept only when it is a galaxy or a set of galaxies (but a
+	// supercluster or a void) with an angular size.
 	readonly magnitudeLimit?: number
 	// Most objects returned, the brightest ones, pushed to the service as TOP; unbounded when absent.
 	readonly limit?: number
@@ -384,9 +384,13 @@ const SIMBAD_CONE_COLUMNS = 'b.oid, b.main_id, b.otype, b.ra, b.dec, f.V, f.G, f
 // Prefix SIMBAD gives the main identifier of an object known by a proper name.
 const SIMBAD_NAME_PREFIX = 'NAME '
 
-// ADQL list of the object-type codes of the galaxies and the sets of galaxies, the only objects a cone search keeps
-// without a magnitude.
-const SIMBAD_GALAXY_CODES = SIMBAD_OBJECT_TYPE_VALUES.filter((e) => e.classification === 'GALAXY' || e.classification === 'SET_OF_GALAXIES')
+// Sets of galaxies a cone search never keeps without a magnitude: the superclusters and the voids (underdense regions)
+// span tens of degrees and are no object of a field.
+const SIMBAD_UNBOUNDED_SETS: ReadonlySet<SimbadObjectTypeInfo> = new Set([SIMBAD_OBJECT_TYPES.SUPERCLUSTER_OF_GALAXIES, SIMBAD_OBJECT_TYPES.UNDERDENSE_REGION_OF_THE_UNIVERSE])
+
+// ADQL list of the object-type codes of the galaxies and the sets of galaxies but SIMBAD_UNBOUNDED_SETS, the only objects
+// a cone search keeps without a magnitude.
+const SIMBAD_GALAXY_CODES = SIMBAD_OBJECT_TYPE_VALUES.filter((e) => (e.classification === 'GALAXY' || e.classification === 'SET_OF_GALAXIES') && !SIMBAD_UNBOUNDED_SETS.has(e))
 	.flatMap((e) => e.codes)
 	.map((code) => `'${code.replaceAll("'", "''")}'`)
 	.join(', ')
@@ -395,7 +399,8 @@ const SIMBAD_GALAXY_CODES = SIMBAD_OBJECT_TYPE_VALUES.filter((e) => e.classifica
 // radians. An object is kept when its V magnitude, else its G, else its B, is at most the magnitude limit, or when it
 // has none of them but is a galaxy or a set of galaxies with an angular size; without a limit every object with one of
 // those magnitudes is kept. Other objects without a magnitude are left out, since SIMBAD gives a size to thousands of
-// small regions and sources inside a nearby galaxy or a nebula that no limit could thin. SIMBAD's ADQL has no COALESCE,
+// small regions and sources inside a nearby galaxy or a nebula that no limit could thin, and so are the superclusters
+// and the voids, tens of degrees across. SIMBAD's ADQL has no COALESCE,
 // so the objects come ordered by V, then those without V by G, then by B, then those without a magnitude: a row limit
 // keeps the brightest in V first. Performs one network request and rejects when the service fails or `signal` aborts,
 // so a failure is never taken for an empty field.
