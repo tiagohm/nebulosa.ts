@@ -1,4 +1,5 @@
 import { AU_KM } from '../../core/constants'
+import { SATELLITE_OPPOSITION_MAGNITUDES } from '../bodies/photometry'
 import { Naif } from './kernels/naif'
 import { hasSatelliteTargets, interpolatedSatelliteEphemeris, type SatelliteEphemeris, satelliteEphemeris, type SatelliteSystem, type SpkSatelliteSource } from './satellites'
 import type { EphemerisSource } from './source'
@@ -44,7 +45,7 @@ export const MARTIAN_ORBITAL_PERIOD: Readonly<Record<MartianMoon, number>> = { p
 
 // Mean opposition magnitude V0 of each moon (JPL SSD Planetary Satellite Physical Parameters as published to 2020):
 // Phobos 11.4, Deimos 12.45, at Mars's mean opposition distance.
-export const MARTIAN_OPPOSITION_MAGNITUDE: Readonly<Record<MartianMoon, number>> = { phobos: 11.4, deimos: 12.45 }
+export const MARTIAN_OPPOSITION_MAGNITUDE: Readonly<Record<MartianMoon, number>> = { phobos: SATELLITE_OPPOSITION_MAGNITUDES[Naif.PHOBOS][0], deimos: SATELLITE_OPPOSITION_MAGNITUDES[Naif.DEIMOS][0] }
 
 // Node spacing in days of the interpolated Sun, Earth and Mars: one day, as for the other systems; the Earth's lunar
 // wobble dominates and keeps the six-point error at a few tens of metres.

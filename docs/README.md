@@ -3966,10 +3966,10 @@ The apparent magnitude of a planet depends on how far it is from the Sun and fro
 
 The geometry comes from two vectors in AU in one consistent frame: Sun to planet and observer to planet. The model is undefined outside its fitted range, for example Saturn with rings beyond a 6.5° phase angle, and returns `NaN` there. The Mars rotation and season correction, up to ±0.06 mag, is not modelled. A smaller number is brighter.
 
-Pluto is not part of the model. Its magnitude is `V(1,0) + 5·log10(r·Δ) + β·i` with the Astronomical Almanac's `V(1,0) = −1.0` and a linear phase coefficient of 0.04 mag per degree, within a few hundredths of JPL Horizons; its 0.3 mag rotational light curve is not modelled. A planetary satellite's magnitude is only estimated from its mean opposition magnitude, scaled by `5·log10(r·Δ / (a·(a − 1)))` with `a` its planet's semi-major axis, without a phase law: enough to tell which moons an aperture reaches, not a photometric prediction.
+Pluto is not part of the model. Its magnitude is `V(1,0) + 5·log10(r·Δ) + β·i` with the Astronomical Almanac's `V(1,0) = −1.0` and a linear phase coefficient of 0.04 mag per degree, within a few hundredths of JPL Horizons; its 0.3 mag rotational light curve is not modelled. A planetary satellite's magnitude is only estimated from its mean opposition magnitude, scaled by `5·log10(r·Δ / (a·(a − 1)))` with `a` its planet's semi-major axis, without a phase law: enough to tell which moons an aperture reaches, not a photometric prediction. The mean opposition magnitudes JPL SSD published to 2020 are kept by NAIF code, so a moon's estimate needs only its code and distances; for most small irregular moons only a red (R) magnitude was published, and moons discovered since have none.
 
 ```ts
-import { planetMagnitude, plutoMagnitude, satelliteMagnitude } from 'nebulosa/src/astronomy/bodies/photometry'
+import { naturalSatelliteMagnitude, planetMagnitude, plutoMagnitude, satelliteMagnitude } from 'nebulosa/src/astronomy/bodies/photometry'
 import { earth, saturn, sun, venus } from 'nebulosa/src/astronomy/ephemeris/models/analytical/vsop87e'
 import { Timescale, timeYMDHMS, toJulianEpoch } from 'nebulosa/src/astronomy/time/time'
 import { vecMinus } from 'nebulosa/src/math/linear-algebra/vec3'
@@ -3988,6 +3988,9 @@ console.log(plutoMagnitude(35.546, 34.63, 0.01263)) // 14.48
 
 // Titania from its mean opposition magnitude, Uranus's semi-major axis, and its distances (AU).
 console.log(satelliteMagnitude(13.49, 19.189, 19.58, 19.36)) // 13.67
+
+// Titan by its NAIF code from its heliocentric and geocentric distances (AU); undefined for a moon without a magnitude.
+console.log(naturalSatelliteMagnitude(606, 9.418, 8.884)) // 8.46
 ```
 
 ### Planetary Appulses

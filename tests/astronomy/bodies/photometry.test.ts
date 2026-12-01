@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { planetMagnitude, plutoMagnitude, satelliteMagnitude } from '../../../src/astronomy/bodies/photometry'
+import { naturalSatelliteMagnitude, planetMagnitude, plutoMagnitude, SATELLITE_OPPOSITION_MAGNITUDES, satelliteMagnitude } from '../../../src/astronomy/bodies/photometry'
 import type { PositionAndVelocityOverTime } from '../../../src/astronomy/coordinates/astrometry'
 import { earth, jupiter, mars, mercury, neptune, saturn, sun, uranus, venus } from '../../../src/astronomy/ephemeris/models/analytical/vsop87e'
 import { Timescale, timeYMDHMS, toJulianEpoch } from '../../../src/astronomy/time/time'
@@ -76,4 +76,20 @@ test('Pluto matches the apparent magnitude of JPL Horizons', () => {
 test('a satellite has its mean opposition magnitude at its planet mean opposition', () => {
 	expect(satelliteMagnitude(13.49, 19.19, 19.19, 18.19)).toBeCloseTo(13.49, 10)
 	expect(satelliteMagnitude(13.49, 19.19, 19.19 * 2, 18.19)).toBeCloseTo(13.49 + 5 * Math.log10(2), 10)
+})
+
+test('natural satellites take the mean opposition magnitude of their NAIF code', () => {
+	expect(SATELLITE_OPPOSITION_MAGNITUDES[501]).toEqual([5.02, 'V'])
+	expect(SATELLITE_OPPOSITION_MAGNITUDES[506]).toEqual([14.2, 'R'])
+	expect(SATELLITE_OPPOSITION_MAGNITUDES[553]).toEqual([22.4, 'R'])
+	expect(naturalSatelliteMagnitude(632, 9.5, 8.5)).toBeUndefined()
+	expect(naturalSatelliteMagnitude(85052, 30, 29)).toBeUndefined()
+	expect(naturalSatelliteMagnitude(55501, 5.2, 4.2)).toBeCloseTo(23.2, 1)
+
+	// Heliocentric and geocentric distances (AU) and APmag of JPL Horizons, 2026-11-30 00:00 UT, geocentric. Horizons
+	// applies a phase law to the major moons, which the estimate leaves out: Io, near quadrature, is 0.4 mag brighter.
+	expect(Math.abs(naturalSatelliteMagnitude(501, 5.326075856683, 5.04802458075605)! - 5.84)).toBeLessThan(0.45)
+	expect(Math.abs(naturalSatelliteMagnitude(505, 5.324888319604, 5.04727841022618)! - 14.547)).toBeLessThan(0.05)
+	expect(Math.abs(naturalSatelliteMagnitude(606, 9.418131938482, 8.88367412521295)! - 8.333)).toBeLessThan(0.15)
+	expect(Math.abs(naturalSatelliteMagnitude(801, 29.87736839745, 29.4647033333642)! - 13.483)).toBeLessThan(0.1)
 })

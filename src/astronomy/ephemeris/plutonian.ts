@@ -1,4 +1,5 @@
 import { AU_KM } from '../../core/constants'
+import { SATELLITE_OPPOSITION_MAGNITUDES } from '../bodies/photometry'
 import { Naif } from './kernels/naif'
 import { hasSatelliteTargets, interpolatedSatelliteEphemeris, type SatelliteEphemeris, satelliteEphemeris, type SatelliteSystem, type SpkSatelliteSource } from './satellites'
 import type { EphemerisSource } from './source'
@@ -38,7 +39,7 @@ export const PLUTONIAN_ORBITAL_PERIOD: Readonly<Record<PlutonianMoon, number>> =
 
 // Mean opposition magnitude V0 of Charon (JPL SSD Planetary Satellite Physical Parameters as published to 2020), at
 // Pluto's mean opposition distance.
-export const PLUTONIAN_OPPOSITION_MAGNITUDE: Readonly<Record<PlutonianMoon, number>> = { charon: 17.26 }
+export const PLUTONIAN_OPPOSITION_MAGNITUDE: Readonly<Record<PlutonianMoon, number>> = { charon: SATELLITE_OPPOSITION_MAGNITUDES[Naif.CHARON][0] }
 
 // Node spacing in days of the interpolated Sun and Earth: one day; the Earth's lunar wobble dominates.
 const PLANETARY_NODE_STEP = 1

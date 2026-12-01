@@ -1,4 +1,5 @@
 import { AU_KM } from '../../core/constants'
+import { SATELLITE_OPPOSITION_MAGNITUDES } from '../bodies/photometry'
 import { Naif } from './kernels/naif'
 import { hasSatelliteTargets, interpolatedSatelliteEphemeris, type SatelliteEphemeris, satelliteEphemeris, type SatelliteSystem, type SpkSatelliteSource } from './satellites'
 import type { EphemerisSource } from './source'
@@ -37,7 +38,7 @@ export const NEPTUNIAN_ORBITAL_PERIOD: Readonly<Record<NeptunianMoon, number>> =
 
 // Mean opposition magnitude V0 of Triton (JPL SSD Planetary Satellite Physical Parameters as published to 2020), at
 // Neptune's mean opposition distance.
-export const NEPTUNIAN_OPPOSITION_MAGNITUDE: Readonly<Record<NeptunianMoon, number>> = { triton: 13.54 }
+export const NEPTUNIAN_OPPOSITION_MAGNITUDE: Readonly<Record<NeptunianMoon, number>> = { triton: SATELLITE_OPPOSITION_MAGNITUDES[Naif.TRITON][0] }
 
 // Node spacing in days of the interpolated Sun, Earth and Neptune: one day; the Earth's lunar wobble dominates.
 const PLANETARY_NODE_STEP = 1

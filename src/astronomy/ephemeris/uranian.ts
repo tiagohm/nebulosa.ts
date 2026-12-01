@@ -1,4 +1,5 @@
 import { AU_KM } from '../../core/constants'
+import { SATELLITE_OPPOSITION_MAGNITUDES } from '../bodies/photometry'
 import { Naif } from './kernels/naif'
 import { hasSatelliteTargets, interpolatedSatelliteEphemeris, type SatelliteEphemeris, satelliteEphemeris, type SatelliteSystem, type SpkSatelliteSource } from './satellites'
 import type { EphemerisSource } from './source'
@@ -54,7 +55,13 @@ export const URANIAN_ORBITAL_PERIOD: Readonly<Record<UranianMoon, number>> = { m
 
 // Mean opposition magnitude V0 of each moon (JPL SSD Planetary Satellite Physical Parameters as published to 2020), at
 // Uranus's mean opposition distance.
-export const URANIAN_OPPOSITION_MAGNITUDE: Readonly<Record<UranianMoon, number>> = { miranda: 15.79, ariel: 13.7, umbriel: 14.47, titania: 13.49, oberon: 13.7 }
+export const URANIAN_OPPOSITION_MAGNITUDE: Readonly<Record<UranianMoon, number>> = {
+	miranda: SATELLITE_OPPOSITION_MAGNITUDES[Naif.MIRANDA][0],
+	ariel: SATELLITE_OPPOSITION_MAGNITUDES[Naif.ARIEL][0],
+	umbriel: SATELLITE_OPPOSITION_MAGNITUDES[Naif.UMBRIEL][0],
+	titania: SATELLITE_OPPOSITION_MAGNITUDES[Naif.TITANIA][0],
+	oberon: SATELLITE_OPPOSITION_MAGNITUDES[Naif.OBERON][0],
+}
 
 // Node spacing in days of the interpolated Sun, Earth and Uranus: one day; the Earth's lunar wobble dominates.
 const PLANETARY_NODE_STEP = 1
