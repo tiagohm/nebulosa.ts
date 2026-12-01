@@ -5742,7 +5742,7 @@ console.log(pool.strings('FRAME_31000_NAME')) // ['MOON_PA']
 
 ### SPK State Kernels
 
-An SPK (Spacecraft and Planet Kernel) is a NAIF binary file of ephemerides: for a set of target bodies, the position and velocity relative to a center body over a time span, stored as numerically fitted (Chebyshev, Lagrange, or modified-difference) segments, or as precessing equinoctial elements for small satellites (type 17), inside a DAF container (see [DAF Binary Containers](#daf-binary-containers)). JPL planetary ephemerides such as DE421 and DE440, satellite ephemerides, and small-body and spacecraft files are SPKs. Bodies are identified by NAIF integer codes, and a chain of segments links them, for example the solar-system barycenter to the Earth-Moon barycenter to the Earth. A system barycenter is not its planet: DE440s has Jupiter's barycenter (5) but not Jupiter's centre (599).
+An SPK (Spacecraft and Planet Kernel) is a NAIF binary file of ephemerides: for a set of target bodies, the position and velocity relative to a center body over a time span, stored as numerically fitted (Chebyshev, Lagrange, or modified-difference) segments, or as precessing equinoctial elements for small satellites (type 17), inside a DAF container (see [DAF Binary Containers](#daf-binary-containers)). JPL planetary ephemerides such as DE421 and DE440, satellite ephemerides, and small-body and spacecraft files are SPKs. Bodies are identified by NAIF integer codes, and a chain of segments links them, for example the solar-system barycenter to the Earth-Moon barycenter to the Earth. A system barycenter is not its planet: DE440s has Jupiter's barycenter (5) but not Jupiter's centre (599). A code tells the kind of body by its range: barycenters 0 to 9, the Sun 10, planet centres x99, natural satellites x01 to x98 of their system or the provisional five-digit codes of JPL's satellite ephemerides, comets from 1000001, asteroids from 2000001, and spacecraft below zero.
 
 `readSpk` reads one file and returns the segment between a center and a target, evaluated in TDB and returning AU and AU/day in the segment's own frame, without rotation; J2000 is the frame that matches the library axes. To combine files, `inspectSpk` catalogs the segments of each one, and `prepareSpkKernelSet` merges them in load order, giving precedence to the file loaded last as the NAIF toolkit does, and resolves the barycentric state of any body through its chain of centers. A file can be preferred for a body (`preferences`): where one of its segments for that body covers the epoch it is selected ahead of the load order, and elsewhere the load order applies, so a more accurate file of narrower span never opens a gap. The set also explains its selection: every resolved state lists its `chain` of segments, `candidates` lists the segments of a body in selection order, `coverage` returns the intervals where each segment is the one selected (a segment in none is never used), and `segmentStateAt` evaluates one chosen segment relative to its own center, to compare two sources of the same body. Coverage is never extrapolated, and coefficient records are read on demand, so the sources must stay open while they are used. To use segments with the rest of the library, wrap them with `spkEphemerisPath` (see [Ephemeris Path Adapters](#ephemeris-path-adapters)).
 
@@ -5751,7 +5751,7 @@ An SPK (Spacecraft and Planet Kernel) is a NAIF binary file of ephemerides: for 
 ```ts
 import fs from 'fs/promises'
 import { readDaf } from 'nebulosa/src/astronomy/ephemeris/kernels/daf'
-import { extendedPermanentAsteroidNumber, Naif } from 'nebulosa/src/astronomy/ephemeris/kernels/naif'
+import { extendedPermanentAsteroidNumber, isAsteroid, isNaturalSatellite, isPlanetBarycenter, Naif, naturalSatellitePlanet } from 'nebulosa/src/astronomy/ephemeris/kernels/naif'
 import { readSpk, SPK_FRAME_J2000 } from 'nebulosa/src/astronomy/ephemeris/kernels/spk'
 import { inspectSpk } from 'nebulosa/src/astronomy/ephemeris/kernels/spk.inspect'
 import { prepareSpkKernelSet } from 'nebulosa/src/astronomy/ephemeris/kernels/spk.kernelset'
@@ -5786,6 +5786,10 @@ const set = await prepareSpkKernelSet(entries)
 // extendedPrimaryBodyOfPermanentAsteroidNumber, extendedSatelliteOfPermanentAsteroidNumber, extendedProvisionalAsteroidNumber,
 // and, for old kernels, originalPermanentAsteroidNumber and originalProvisionalAsteroidNumber.
 const code = extendedPermanentAsteroidNumber(65803) // 20065803
+
+// The kind of body a code is, by its range: also isSolarSystemBarycenter, isSun, isEarth, isMoon, isPlanetCenter,
+// isMajorPlanet, isComet, isSmallBody, and isSpacecraft; the planet a natural satellite orbits by its leading digit.
+console.log(isAsteroid(code), isPlanetBarycenter(Naif.JUPITER_BARYCENTER), isNaturalSatellite(55501), naturalSatellitePlanet(55501)) // true true true 599
 
 // Barycentric state of Didymos, chained Sun -> Didymos from one file and barycenter -> Sun from the other.
 const didymos = set.stateAt(code, timeYMDHMS(2022, 12, 8, 20, 7, 15, Timescale.TDB))

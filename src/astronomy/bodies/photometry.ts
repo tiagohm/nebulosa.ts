@@ -1,6 +1,7 @@
 import { DEG2RAD, RAD2DEG } from '../../core/constants'
 import { type Vec3, vecDot, vecLength } from '../../math/linear-algebra/vec3'
 import { clamp } from '../../math/numerical/math'
+import { naturalSatellitePlanet } from '../ephemeris/kernels/naif'
 
 // Apparent visual magnitudes of the planets from the Mallama & Hilton (2018) model, "Computing
 // Apparent Planetary Magnitudes for The Astronomical Almanac" (Astronomy and Computing 25, 10). Each
@@ -376,10 +377,10 @@ export const SATELLITE_OPPOSITION_MAGNITUDES: Readonly<Record<number, SatelliteO
 	65092: [24.9, 'R'], // S/2007 S3
 }
 
-// Mean heliocentric distance of each planet with satellites, and of Pluto, in AU, by the digit that leads the NAIF codes
-// of its system (4 for Mars to 9 for Pluto): the semi-major axes of JPL's approximate planetary elements (Standish,
-// valid 1800–2050), the mean opposition distance the opposition magnitudes refer to.
-export const SATELLITE_SYSTEM_SEMI_MAJOR_AXES: Readonly<Record<number, number>> = { 4: 1.52371034, 5: 5.202887, 6: 9.53667594, 7: 19.18916464, 8: 30.06992276, 9: 39.48211675 }
+// Mean heliocentric distance of each planet with satellites, and of Pluto, in AU, by the NAIF code of its centre (499 for
+// Mars to 999 for Pluto): the semi-major axes of JPL's approximate planetary elements (Standish, valid 1800–2050), the
+// mean opposition distance the opposition magnitudes refer to.
+export const SATELLITE_SYSTEM_SEMI_MAJOR_AXES: Readonly<Record<number, number>> = { 499: 1.52371034, 599: 5.202887, 699: 9.53667594, 799: 19.18916464, 899: 30.06992276, 999: 39.48211675 }
 
 // Computes the approximate apparent magnitude of a planetary satellite by its NAIF code (a three-digit code or a
 // five-digit provisional one) from its heliocentric distance `r` and observer distance `delta` (AU), with
@@ -388,6 +389,7 @@ export const SATELLITE_SYSTEM_SEMI_MAJOR_AXES: Readonly<Record<number, number>> 
 // within a few tenths of JPL Horizons, which also applies a phase law to the major moons.
 export function naturalSatelliteMagnitude(naif: number, r: number, delta: number) {
 	const v0 = SATELLITE_OPPOSITION_MAGNITUDES[naif]
-	const a = SATELLITE_SYSTEM_SEMI_MAJOR_AXES[naif < 1000 ? Math.floor(naif / 100) : Math.floor(naif / 10000)]
+	const planet = naturalSatellitePlanet(naif)
+	const a = planet === undefined ? undefined : SATELLITE_SYSTEM_SEMI_MAJOR_AXES[planet]
 	return v0 && a ? satelliteMagnitude(v0[0], a, r, delta) : undefined
 }

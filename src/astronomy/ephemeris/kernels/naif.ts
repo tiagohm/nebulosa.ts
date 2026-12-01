@@ -1,6 +1,7 @@
-// NAIF integer body codes used by SPICE/SPK kernels, the display names of the bodies SPK files usually hold, and the
-// helpers that build the synthetic codes JPL assigns to numbered/provisional asteroids. The enum groups barycenters,
-// planets and satellites, comets, and asteroids; the functions reproduce the SPK ID-encoding formulas.
+// NAIF integer body codes used by SPICE/SPK kernels, the display names of the bodies SPK files usually hold, the
+// helpers that build the synthetic codes JPL assigns to numbered/provisional asteroids, and those that tell the kind of
+// body a code is by its range. The enum groups barycenters, planets and satellites, comets, and asteroids; the
+// functions reproduce the SPK ID-encoding formulas.
 
 // NAIF/SPICE integer identifiers for solar-system bodies (barycenters, planets, satellites,
 // comets, and asteroids). Values match the official NAIF code assignments.
@@ -391,6 +392,78 @@ export function originalProvisionalAsteroidNumber(number: number): number {
 // NAIF code for a provisional-designation asteroid under the extended scheme: 50000000 + number.
 export function extendedProvisionalAsteroidNumber(number: number): number {
 	return 50000000 + number
+}
+
+// Whether a NAIF code is the solar-system barycenter (0).
+export function isSolarSystemBarycenter(code: number) {
+	return code === Naif.SSB
+}
+
+// Whether a NAIF code is the Sun (10).
+export function isSun(code: number) {
+	return code === Naif.SUN
+}
+
+// Whether a NAIF code is the Earth (399).
+export function isEarth(code: number) {
+	return code === Naif.EARTH
+}
+
+// Whether a NAIF code is the Earth's Moon (301).
+export function isMoon(code: number) {
+	return code === Naif.MOON
+}
+
+// Whether a NAIF code is the barycenter of a planet system: Mercury (1) to Pluto (9), the Earth-Moon barycenter (3)
+// included.
+export function isPlanetBarycenter(code: number) {
+	return code >= Naif.MERCURY_BARYCENTER && code <= Naif.PLUTO_BARYCENTER
+}
+
+// Whether a NAIF code is the center of a planet or of Pluto: x99, Mercury (199) to Pluto (999).
+export function isPlanetCenter(code: number) {
+	return code >= Naif.MERCURY && code <= Naif.PLUTO && code % 100 === 99
+}
+
+// Whether a NAIF code is the center of a major planet, Mercury (199) to Neptune (899); Pluto (999) is not one.
+export function isMajorPlanet(code: number) {
+	return code !== Naif.PLUTO && isPlanetCenter(code)
+}
+
+// Whether a NAIF code is a natural satellite of a planet or of Pluto, the Earth's Moon included: x01 to x98 of a system
+// (101 to 998), or a provisional code of JPL's satellite ephemerides, five digits of the system's digit then 5 (55501,
+// 65067, 75051, 85051).
+export function isNaturalSatellite(code: number) {
+	if (code > 100 && code < 1000) return code % 100 !== 99 && code % 100 !== 0
+	return code >= 10000 && code < 100000 && Math.floor(code / 1000) % 10 === 5
+}
+
+// NAIF code of the center of the planet or of Pluto a natural satellite orbits, by the digit that leads its code: 599
+// for 501 and 55501; undefined for a code that is not a natural satellite.
+export function naturalSatellitePlanet(code: number): number | undefined {
+	if (!isNaturalSatellite(code)) return undefined
+	return (code < 1000 ? Math.floor(code / 100) : Math.floor(code / 10000)) * 100 + 99
+}
+
+// Whether a NAIF code is a comet: the SPK-IDs of the JPL Small-Body Database from 1000001 to 1999999.
+export function isComet(code: number) {
+	return code >= 1000001 && code <= 1999999
+}
+
+// Whether a NAIF code is an asteroid: every SPK-ID from 2000001, numbered and provisional, in the original and the
+// extended schemes, and the primaries and satellites of asteroid systems.
+export function isAsteroid(code: number) {
+	return code >= 2000001
+}
+
+// Whether a NAIF code is a small body: a comet or an asteroid.
+export function isSmallBody(code: number) {
+	return code >= 1000001
+}
+
+// Whether a NAIF code is a spacecraft, whose codes are negative.
+export function isSpacecraft(code: number) {
+	return code < 0
 }
 
 // Display names of the NAIF codes SPK files usually hold: the barycenters, the Sun, the planets, the Moon,
