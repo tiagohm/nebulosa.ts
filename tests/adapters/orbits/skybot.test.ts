@@ -77,6 +77,11 @@ describe('request', () => {
 		expect(url.searchParams.has('-filter')).toBeFalse()
 	})
 
+	test('another base URL, such as a mirror', () => {
+		const url = new URL(coneSearchUrl(time(2461055, 0.5), 0, 0, deg(1), { baseUrl: 'https://mirror.example/skybot/' }))
+		expect(url.origin + url.pathname).toBe('https://mirror.example/skybot/conesearch.php')
+	})
+
 	test('limits of the service', () => {
 		expect(toDeg(SKYBOT_MAX_RADIUS)).toBeCloseTo(10, 12)
 		expect(SKYBOT_MIN_EPOCH).toBe(2411320)

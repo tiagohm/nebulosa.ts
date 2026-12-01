@@ -22,6 +22,11 @@ describe('close approach url', () => {
 		expect(Object.fromEntries(url.searchParams)).toEqual({ diameter: 'true', fullname: 'true', 'date-min': '2026-11-01', 'date-max': '2026-11-30T23:59:59', body: 'Earth', 'dist-max': '10LD', sort: 'date', limit: '50', neo: 'false' })
 	})
 
+	test('goes to another base URL, such as a mirror', () => {
+		const url = new URL(closeApproachesUrl(CATALOG_QUERY, 'https://mirror.example/ssd/'))
+		expect(url.origin + url.pathname).toBe('https://mirror.example/ssd/cad.api')
+	})
+
 	test('sends the filters asked for and nothing else', () => {
 		const { searchParams } = new URL(closeApproachesUrl({ ...CATALOG_QUERY, body: 'ALL', distanceMax: 0.05, distanceUnit: 'au', neoOnly: true, phaOnly: true, kind: 'a', hMin: 18, hMax: 0, sort: '-dist', offset: 50 }))
 		expect(searchParams.get('neo')).toBe('true')

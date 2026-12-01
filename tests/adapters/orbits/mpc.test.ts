@@ -716,6 +716,13 @@ describe('orbits', () => {
 	})
 })
 
+test('an orbit is asked of another base URL, such as a mirror', async () => {
+	// Nothing listens on port 1, so the request fails at once instead of reaching the MPC.
+	const error = await orbit('Ceres', undefined, 'https://127.0.0.1:1/').catch((cause: unknown) => cause)
+	expect(error).toBeInstanceOf(Error)
+	expect((error as NodeJS.ErrnoException).code).toBe('ECONNREFUSED')
+})
+
 describe.skipIf(SKIP)('orbits network', () => {
 	test('Ceres has an ecliptic CAR state and a Kepler orbit', async () => {
 		const ceres = await orbit('Ceres')

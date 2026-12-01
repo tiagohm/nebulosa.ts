@@ -446,10 +446,11 @@ function publishedNumber(value: string | null | undefined) {
 }
 
 // Builds the URL of a paged close-approach query. Every default of CAD that would change the result is sent
-// explicitly: the target body, the distance limit, and for a catalog query the NEO filter.
-export function closeApproachesUrl(query: CloseApproachQuery) {
+// explicitly: the target body, the distance limit, and for a catalog query the NEO filter. `baseUrl` is the base URL of
+// the SSD APIs, ending with a slash, such as a mirror; SBD_BASE_URL by default.
+export function closeApproachesUrl(query: CloseApproachQuery, baseUrl: string = SBD_BASE_URL) {
 	const distance = `${query.distanceMax}${query.distanceUnit === 'LD' ? 'LD' : ''}`
-	const page = `${SBD_BASE_URL}${CLOSE_APPROACH_QUERY_PATH}&date-min=${query.dateMin}&date-max=${query.dateMax}T23:59:59&body=${query.body}&dist-max=${distance}&sort=${query.sort}&limit=${query.limit}${query.offset > 0 ? `&limit-from=${query.offset}` : ''}`
+	const page = `${baseUrl}${CLOSE_APPROACH_QUERY_PATH}&date-min=${query.dateMin}&date-max=${query.dateMax}T23:59:59&body=${query.body}&dist-max=${distance}&sort=${query.sort}&limit=${query.limit}${query.offset > 0 ? `&limit-from=${query.offset}` : ''}`
 	if (query.selector === 'spk') return `${page}&spk=${query.spkId}`
 
 	const filters = [`neo=${query.neoOnly === true}`]

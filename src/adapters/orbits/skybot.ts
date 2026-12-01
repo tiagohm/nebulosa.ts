@@ -52,6 +52,8 @@ export interface SkybotObjectClasses {
 
 // Options of a cone search.
 export interface SkybotConeSearchOptions {
+	// Base URL of the SkyBoT web services, ending with a slash, such as a mirror; SKYBOT_BASE_URL by default.
+	readonly baseUrl?: string
 	// IAU/MPC code of the observatory the positions are seen from; the geocenter (GEOCENTER) by default.
 	readonly observer?: string
 	// Classes of objects listed; every class by default.
@@ -116,7 +118,7 @@ export function coneSearchUrl(time: Temporal | Time, rightAscension: Angle, decl
 	})
 
 	if (options.maxPositionError !== undefined) params.set('-filter', String(options.maxPositionError / ASEC2RAD))
-	return `${SKYBOT_BASE_URL}${CONE_SEARCH_PATH}?${params}`
+	return `${options.baseUrl ?? SKYBOT_BASE_URL}${CONE_SEARCH_PATH}?${params}`
 }
 
 // Returns a field of a record as a finite number; absent when missing or null. Throws on any other value, which a

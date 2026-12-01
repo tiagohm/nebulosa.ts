@@ -318,6 +318,11 @@ test('requests go through the client of the options, and an answer that is no an
 	expect(requests).toHaveLength(3)
 	expect(requests[0].url).toStartWith('https://ssd.jpl.nasa.gov/api/horizons.api?format=text&')
 	expect(requests[0].headers).toEqual({ 'User-Agent': 'test' })
+
+	// Another endpoint, such as a mirror, takes every request of the call.
+	answers.push(Response.json({ error: 'Cannot find object' }, { status: 400 }))
+	await spkFile(1, START_TIME, END_TIME, undefined, { ...options, baseUrl: 'https://mirror.example/horizons.api' })
+	expect(requests[3].url).toStartWith('https://mirror.example/horizons.api?format=json&')
 })
 
 function expectCsvRow(row: CsvRow, expected: readonly (string | number | null)[]) {

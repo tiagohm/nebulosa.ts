@@ -123,6 +123,9 @@ export interface ObserverVectorElementsOptions extends Pick<ReadCsvOptions, 'ski
 	headers?: HeadersInit
 	// HTTP client of every request of the call; the global fetch when absent.
 	fetch?: HorizonsFetch
+	// URL of the Horizons API endpoint every request of the call is sent to, such as a mirror; HORIZONS_BASE_URL when
+	// absent.
+	baseUrl?: string
 }
 
 // Orbit anomaly specified by perihelion distance and time.
@@ -363,6 +366,7 @@ const DEFAULT_OVE_OPTIONS: Required<ObserverVectorElementsOptions> = {
 	headers: {},
 	// The global fetch, looked up at each request.
 	fetch: (url, init) => fetch(url, init),
+	baseUrl: HORIZONS_BASE_URL,
 }
 
 // Requests an observer-table ephemeris (apparent/astrometric quantities) for `input` (a target name,
@@ -419,7 +423,7 @@ export async function elements(input: string | ObserverWithOsculatingElements | 
 // its fragments, generates no kernel: Horizons lists the records instead. The request is then sent once
 // more for the apparition closest before startTime and without fragments, as observer, vector, and
 // elements requests do; the answer of that second request is returned whatever it is.
-export async function spkFile(id: number, startTime: Temporal | Time, endTime: Temporal | Time, signal?: AbortSignal, options: Pick<ObserverVectorElementsOptions, 'headers' | 'fetch'> = {}) {
+export async function spkFile(id: number, startTime: Temporal | Time, endTime: Temporal | Time, signal?: AbortSignal, options: Pick<ObserverVectorElementsOptions, 'headers' | 'fetch' | 'baseUrl'> = {}) {
 	const parameters = structuredClone(DEFAULT_SPK_PARAMETERS) as HorizonsQueryParameters
 	const command = `DES=${id};`
 	parameters.COMMAND = command
@@ -621,9 +625,9 @@ function formatTimeZone(minutes: number) {
 // Builds the request URL from the parameters and fetches the response in the given format with the client and headers of
 // the options. Rejects with HorizonsUnavailableError, the body discarded, when Horizons answers neither a success nor a
 // 400, whose body says why the request was refused and is read as an answer.
-async function makeRequestAndGetResponse(parameters: HorizonsQueryParameters, format: OutputFormat, signal: AbortSignal | undefined, { headers, fetch: client = DEFAULT_OVE_OPTIONS.fetch }: Pick<ObserverVectorElementsOptions, 'headers' | 'fetch'>) {
+async function makeRequestAndGetResponse(parameters: HorizonsQueryParameters, format: OutputFormat, signal: AbortSignal | undefined, { headers, fetch: client = DEFAULT_OVE_OPTIONS.fetch, baseUrl = HORIZONS_BASE_URL }: Pick<ObserverVectorElementsOptions, 'headers' | 'fetch' | 'baseUrl'>) {
 	const query = makeQueryFromParameters(parameters)
-	const response = await client(`${HORIZONS_BASE_URL}?format=${format}&${query}`, { signal, headers })
+	const response = await client(`${baseUrl}?format=${format}&${query}`, { signal, headers })
 	if (response.ok || response.status === 400) return response
 	await response.body?.cancel()
 	throw new HorizonsUnavailableError(response.status)

@@ -803,10 +803,10 @@ interface MpcHttpResult {
 }
 
 // Issues GET with a JSON body. Bun's `fetch` rejects GET bodies, so this uses `node:https` to match the MPC API.
-async function mpcFetch(path: string, payload: unknown, signal?: AbortSignal): Promise<MpcHttpResult> {
+async function mpcFetch(path: string, payload: unknown, signal?: AbortSignal, baseUrl: string = MPC_BASE_URL): Promise<MpcHttpResult> {
 	if (signal?.aborted) throw abortError(signal)
 
-	const url = new URL(path, MPC_BASE_URL)
+	const url = new URL(path, baseUrl)
 	const bodyText = JSON.stringify(payload ?? {})
 	const bodyBuffer = Buffer.from(bodyText)
 
@@ -2488,8 +2488,9 @@ function parseObsDf(value: unknown): readonly { readonly obs80: string }[] | und
 }
 
 // Fetches `mpc_orb[0]` for one object. Empty `mpc_orb` (unknown body or natural satellite without a heliocentric orbit) is `undefined`.
-export async function orbit(designation: string, signal?: AbortSignal): Promise<MPCOrbitSolution | undefined> {
-	const result = await mpcFetch(GET_ORB_PATH, { desig: designation }, signal)
+// `baseUrl` is the HTTPS base URL of the MPC API, ending with a slash, such as a mirror; MPC_BASE_URL by default.
+export async function orbit(designation: string, signal?: AbortSignal, baseUrl: string = MPC_BASE_URL): Promise<MPCOrbitSolution | undefined> {
+	const result = await mpcFetch(GET_ORB_PATH, { desig: designation }, signal, baseUrl)
 
 	if (!result.ok) {
 		if (isMpcLookupMiss(result.status, result.body)) return undefined
