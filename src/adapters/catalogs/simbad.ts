@@ -340,7 +340,8 @@ export class SimbadCatalog extends BaseStarCatalog<SimbadCatalogEntry> {
 
 // Options of a SIMBAD cone search.
 export interface SimbadConeSearchOptions extends Pick<SimbadQueryOptions, 'baseUrl' | 'timeout' | 'signal' | 'headers'> {
-	// Faintest magnitude kept; objects without a magnitude are kept only when SIMBAD gives them an angular size.
+	// Faintest magnitude kept; an object without a magnitude is kept only when it is a galaxy or a set of galaxies with an
+	// angular size.
 	readonly magnitudeLimit?: number
 	// Most objects returned, the brightest ones, pushed to the service as TOP; unbounded when absent.
 	readonly limit?: number
@@ -383,17 +384,25 @@ const SIMBAD_CONE_COLUMNS = 'b.oid, b.main_id, b.otype, b.ra, b.dec, f.V, f.G, f
 // Prefix SIMBAD gives the main identifier of an object known by a proper name.
 const SIMBAD_NAME_PREFIX = 'NAME '
 
+// ADQL list of the object-type codes of the galaxies and the sets of galaxies, the only objects a cone search keeps
+// without a magnitude.
+const SIMBAD_GALAXY_CODES = SIMBAD_OBJECT_TYPE_VALUES.filter((e) => e.classification === 'GALAXY' || e.classification === 'SET_OF_GALAXIES')
+	.flatMap((e) => e.codes)
+	.map((code) => `'${code.replaceAll("'", "''")}'`)
+	.join(', ')
+
 // Searches every SIMBAD object whose J2000 position lies within `radius` of (`rightAscension`, `declination`), all in
 // radians. An object is kept when its V magnitude, else its G, else its B, is at most the magnitude limit, or when it
-// has none of them but an angular size (a galaxy or a nebula SIMBAD never measured in those bands); without a limit
-// every object with one of those magnitudes or a size is kept. SIMBAD's ADQL has no COALESCE, so the objects come
-// ordered by V, then those without V by G, then by B, then those without a magnitude: a limit keeps the brightest in V
-// first. Performs one network request and rejects when the service fails or `signal` aborts, so a failure is never
-// taken for an empty field.
+// has none of them but is a galaxy or a set of galaxies with an angular size; without a limit every object with one of
+// those magnitudes is kept. Other objects without a magnitude are left out, since SIMBAD gives a size to thousands of
+// small regions and sources inside a nearby galaxy or a nebula that no limit could thin. SIMBAD's ADQL has no COALESCE,
+// so the objects come ordered by V, then those without V by G, then by B, then those without a magnitude: a row limit
+// keeps the brightest in V first. Performs one network request and rejects when the service fails or `signal` aborts,
+// so a failure is never taken for an empty field.
 export async function simbadConeSearch(rightAscension: Angle, declination: Angle, radius: Angle, { magnitudeLimit, limit, ...options }: SimbadConeSearchOptions = {}): Promise<readonly SimbadObject[]> {
 	const top = limit !== undefined && limit > 0 ? `TOP ${Math.trunc(limit)} ` : ''
 	const bound = magnitudeLimit === undefined ? 'IS NOT NULL' : `<= ${magnitudeLimit}`
-	const measured = `(f.V ${bound} OR (f.V IS NULL AND f.G ${bound}) OR (f.V IS NULL AND f.G IS NULL AND f.B ${bound}) OR (f.V IS NULL AND f.G IS NULL AND f.B IS NULL AND b.galdim_majaxis IS NOT NULL))`
+	const measured = `(f.V ${bound} OR (f.V IS NULL AND f.G ${bound}) OR (f.V IS NULL AND f.G IS NULL AND f.B ${bound}) OR (f.V IS NULL AND f.G IS NULL AND f.B IS NULL AND b.galdim_majaxis IS NOT NULL AND b.otype IN (${SIMBAD_GALAXY_CODES})))`
 	const where = `1=CONTAINS(POINT('ICRS', b.ra, b.dec), CIRCLE('ICRS', ${toDeg(rightAscension)}, ${toDeg(declination)}, ${toDeg(radius)})) AND ${measured}`
 	// NOTE: ORDER BY takes the bare column names, not the table aliases.
 	const query = `SELECT ${top}${SIMBAD_CONE_COLUMNS} FROM basic b LEFT JOIN allfluxes f ON f.oidref = b.oid WHERE ${where} ORDER BY V ASC, G ASC, B ASC, oid ASC`
