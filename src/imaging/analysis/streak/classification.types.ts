@@ -6,74 +6,50 @@ import type { Image } from '../../model/types'
 import type { DetectedStar } from '../../stars/detector'
 import type { Streak } from './types'
 
-// Diagnostic contracts for classifying measured streaks and for the inputs a caller may supply.
-// Scores are uncalibrated weights in [0, 1], not probabilities fitted to a labeled sample.
+// Contracts for classifying measured streaks and for the context a caller may supply.
+// Scores are rule-based weights in [0, 1], not probabilities fitted to a labeled sample.
 // Angles are radians. Pixel positions use received-image coordinates, x right and y down.
 
-// Physical or technical interpretation considered for one streak.
+// Physical or technical interpretation of one streak.
 export type StreakClass = 'meteor' | 'satellite' | 'airplane' | 'movingObject' | 'trackingFailure' | 'opticalArtifact' | 'sensorArtifact' | 'unknown'
 
-// Whether a contribution can name a class or only raise a hypothesis.
-// Primary cues are geometric or field identifications. Secondary cues are morphology and intensity.
-export type StreakEvidenceTier = 'primary' | 'secondary'
+// Observation behind a classification. Appearance cues are measured on the streak and its centerline:
+// - thin: as narrow as the stars, or a few pixels wide without stars.
+// - broad: much wider than the stars, like a defocused aircraft or a bright meteor.
+// - straight: the trail centroids follow the fitted line.
+// - continuous: most of the trail has significant signal.
+// - steady: the brightness stays level along the trail.
+// - glint: one smooth hump over a large part of the trail, a slowly turning satellite catching the Sun.
+// - strobes: regularly spaced bright knots, the beacons of an aircraft.
+// - flare: one narrow burst far above the rest of the trail, the fragmentation of a meteor.
+// - taper: the brightness rises or falls monotonically from one end to the other.
+// - short: a trail a few stellar widths long, the motion of a slow object during the exposure.
+// - parallelTrails: another trail runs beside this one at a short offset, the navigation lights of an aircraft.
+// Identification cues compare the streak with the context:
+// - predictedTrack: a caller-supplied satellite or ephemeris track matches it on the sky.
+// - radiant: it lies on the great circle of a caller-supplied meteor radiant.
+// - fieldElongation: the field stars are trailed along the same axis.
+// - brightStar: one of the brightest stars sits at its middle or at one of its ends.
+// - spikeFamily: another streak crosses it at the same bright star on a different axis.
+// - sensorLine: it is a thin row or column spanning the sensor.
+// - sensorPersistence: the same sensor locus repeats in an earlier frame.
+export type StreakCue = 'thin' | 'broad' | 'straight' | 'continuous' | 'steady' | 'glint' | 'strobes' | 'flare' | 'taper' | 'short' | 'parallelTrails' | 'predictedTrack' | 'radiant' | 'fieldElongation' | 'brightStar' | 'spikeFamily' | 'sensorLine' | 'sensorPersistence'
 
-// One diagnostic measurement retained with the classification.
-export interface StreakClassificationEvidence {
-	// Stable metric name, such as `predicted-track` or `intensity-periodic`.
-	readonly kind: string
-	// Uncalibrated strength of this metric in [0, 1], before tier weighting.
-	readonly score: number
-	// Short explanation of what the metric measured.
-	readonly description?: string
-	// Caller-supplied track or radiant identifier when the metric matched one.
-	readonly id?: string | number
-}
-
-// Aggregated weight of one class after all providers have been combined.
-export interface StreakClassScore {
-	// Candidate interpretation.
-	readonly class: StreakClass
-	// Combined uncalibrated weight in [0, 1].
-	readonly score: number
-}
-
-// Chosen interpretation plus the evidence that produced it.
+// What one streak is, how strongly, and why.
 export interface StreakClassification {
-	// `unknown` when no primary cue clears the score and margin gates.
+	// Chosen class; `unknown` when no class clears the score and margin gates.
 	readonly class: StreakClass
-	// Weight of `class`. For `unknown`, the complement of the strongest competing total.
-	readonly confidence: number
-	// Other classes with a positive total, highest first. `unknown` is never listed here.
-	readonly alternatives: readonly StreakClassScore[]
-	// Provider metrics in evaluation order. Their scores are not the aggregated class totals.
-	readonly evidence: readonly StreakClassificationEvidence[]
-}
-
-// Weighted vote from one evidence provider.
-export interface StreakEvidenceContribution {
-	// Class receiving this vote. Providers do not vote for `unknown`.
-	readonly class: Exclude<StreakClass, 'unknown'>
-	// Provider metric in [0, 1]. Zero still records `evidence` without adding weight.
+	// Rule-based weight of `class` in [0, 1]; zero for `unknown`.
 	readonly score: number
-	// Maximum class-total contribution of this vote when `score` is one.
-	readonly weight: number
-	// Primary votes can name a class. Secondary votes only move alternatives and confidence.
-	readonly tier: StreakEvidenceTier
-	// Diagnostics that explain the vote.
-	readonly evidence: readonly StreakClassificationEvidence[]
-}
-
-// Replaceable source of class votes. `peers` is the streak set passed to `classifyStreaks`.
-export interface StreakEvidenceProvider {
-	// Stable provider name used by callers that compose their own list.
-	readonly id: string
-	// Returns zero or more votes. Must be deterministic and must not perform network or catalog IO.
-	readonly evaluate: (streak: Streak, context: Readonly<StreakClassificationContext>, peers: readonly Streak[]) => readonly StreakEvidenceContribution[]
+	// Cues that support `class`, strongest first; for `unknown`, every cue observed on the streak.
+	readonly cues: readonly StreakCue[]
+	// Identifier of the caller-supplied track or radiant that identified the streak, when it has one.
+	readonly id?: string | number
 }
 
 // Caller-supplied sky segment in the same equatorial frame as the image WCS.
 export interface PredictedStreakTrack {
-	// Optional identifier copied into matching evidence.
+	// Optional identifier copied into a matching classification.
 	readonly id?: string | number
 	// Segment start as right ascension and declination, in radians.
 	readonly start: readonly [Angle, Angle]
@@ -87,7 +63,7 @@ export interface PredictedStreakTrack {
 
 // Shower or sporadic radiant candidate in the same equatorial frame as the image WCS.
 export interface MeteorRadiantCandidate extends MeteorRadiant {
-	// Optional identifier copied into radiant evidence.
+	// Optional identifier copied into a matching classification.
 	readonly id?: string | number
 }
 
@@ -99,7 +75,7 @@ export interface StreakClassificationStar extends DetectedStar {
 	readonly trailLength?: number
 }
 
-// Field-wide tracking snapshot consumed as primary evidence.
+// Field-wide tracking snapshot consumed as identification evidence.
 // Structurally compatible with the tracking-quality measurement: this module does not import it.
 export interface StreakTrackingQuality {
 	// Stars supplied to the tracking measurement.
@@ -114,7 +90,7 @@ export interface StreakTrackingQuality {
 	readonly angle?: Angle
 	// Representative stellar trail length, in received-image pixels, when defined.
 	readonly medianTrail?: number
-	// Tracking measurement's bounded field-wide score, including spatial safeguards; scales classification evidence.
+	// Tracking measurement's bounded field-wide score, including spatial safeguards; scales the field cue.
 	readonly score: number
 }
 
@@ -122,13 +98,13 @@ export interface StreakTrackingQuality {
 export interface StreakTemporalFrame {
 	// Streaks measured in that exposure.
 	readonly streaks: readonly Streak[]
-	// Optional exposure start. Persistence matching does not require it; later motion tests can.
+	// Optional exposure start. Persistence matching does not require it.
 	readonly startTime?: Time
 }
 
-// Optional context. Missing fields lower confidence; they are not filled by network lookups.
+// Optional context. Missing fields leave their cues unmeasured; they are not filled by network lookups.
 export interface StreakClassificationContext {
-	// Frame whose samples supply the intensity profile. Pixel layout matches `Streak` coordinates.
+	// Frame whose samples supply the centerline profile. Pixel layout matches `Streak` coordinates.
 	readonly image?: Image
 	// Stars measured in the same received-image pixel frame.
 	readonly stars?: readonly StreakClassificationStar[]
@@ -138,7 +114,7 @@ export interface StreakClassificationContext {
 	readonly startTime?: Time
 	// TAN or TAN-SIP header for this raster. CRPIX is FITS 1-based; streak pixels are 0-based centers.
 	readonly wcs?: FitsHeader
-	// Predicted satellite segments. A geometric match is primary evidence and does not propagate TLEs.
+	// Predicted satellite segments. A geometric match identifies a satellite and does not propagate TLEs.
 	readonly satelliteTracks?: readonly PredictedStreakTrack[]
 	// Predicted asteroid, comet, or other ephemeris segments supplied by the caller.
 	readonly movingObjectTracks?: readonly PredictedStreakTrack[]
@@ -146,24 +122,22 @@ export interface StreakClassificationContext {
 	readonly meteorRadiants?: readonly MeteorRadiantCandidate[]
 	// Field-wide tracking measurement. An isolated streak is not treated as tracking failure without it or coherent stars.
 	readonly tracking?: Readonly<StreakTrackingQuality>
-	// Earlier frames used for sensor-coordinate persistence. This is the temporal extension point.
+	// Earlier frames used for sensor-coordinate persistence.
 	readonly priorFrames?: readonly StreakTemporalFrame[]
 }
 
-// Gates and optional provider replacement. Omitted fields use `DEFAULT_STREAK_CLASSIFIER_OPTIONS`.
+// Decision gates. Omitted fields use `DEFAULT_STREAK_CLASSIFIER_OPTIONS`.
 export interface StreakClassifierOptions {
-	// Minimum primary weight required to name a class.
+	// Minimum class score, in [0, 1], required to name a class.
 	readonly minimumScore?: number
-	// Minimum primary lead over the next primary vote. A smaller lead stays `unknown`.
+	// Minimum lead, in score units, of the named class over the next competing class. A smaller lead stays `unknown`.
 	readonly minimumMargin?: number
-	// Replaces the built-in providers when set, including when empty.
-	readonly providers?: readonly StreakEvidenceProvider[]
 }
 
-// Default decision gates. They compare uncalibrated primary weights, not calibrated probabilities.
-export const DEFAULT_STREAK_CLASSIFIER_OPTIONS: Required<Pick<StreakClassifierOptions, 'minimumScore' | 'minimumMargin'>> = {
-	minimumScore: 0.62,
-	minimumMargin: 0.12,
+// Default decision gates. They compare rule-based weights, not calibrated probabilities.
+export const DEFAULT_STREAK_CLASSIFIER_OPTIONS: Required<StreakClassifierOptions> = {
+	minimumScore: 0.6,
+	minimumMargin: 0.15,
 }
 
 // Rises from zero at `low` to one at `high`.

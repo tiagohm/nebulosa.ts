@@ -128,9 +128,9 @@ export interface StackingStreakOptions {
 	readonly mask?: StreakMaskOptions
 	// Classes to mask. Absent means every detection; an empty list preserves all classes.
 	readonly classes?: readonly StreakClass[]
-	// Minimum classifier confidence in [0,1], distinct from detector confidence; default zero.
-	readonly minClassificationConfidence?: number
-	// Optional classifier settings; classification runs only when classes or confidence are specified.
+	// Minimum classification score in [0,1] of a named class, distinct from detector confidence; default zero. An unknown streak is selected by `classes` alone.
+	readonly minClassificationScore?: number
+	// Optional classifier settings; classification runs only when classes or a minimum score are specified.
 	readonly classification?: StreakClassifierOptions
 	// Reject a whole frame only when its masked fraction exceeds this optional [0,1] threshold.
 	readonly maxMaskedFraction?: number
@@ -447,12 +447,12 @@ function prepareStackingFrame(frame: StackingFrame, options: StackingStreakOptio
 	const streaks = frame.streaks ?? (mask === undefined ? detectStreaks(frame.image, options.detection) : [])
 	let classifications = frame.streakClassifications
 	let selected = streaks
-	if (mask === undefined && (options.classes !== undefined || options.minClassificationConfidence !== undefined)) {
+	if (mask === undefined && (options.classes !== undefined || options.minClassificationScore !== undefined)) {
 		classifications ??= classifyStreaks(streaks, { image: frame.image, stars: frame.stars, ...frame.streakClassificationContext }, options.classification)
 		// A misaligned classification list could preserve a contaminated trail under another's class.
 		if (classifications.length !== streaks.length) throw new RangeError('streak classifications must correspond to the supplied streaks')
 		const classified = classifications
-		selected = streaks.filter((_streak, index) => (options.classes === undefined || options.classes.includes(classified[index].class)) && classified[index].confidence >= (options.minClassificationConfidence ?? 0))
+		selected = streaks.filter((_streak, index) => (options.classes === undefined || options.classes.includes(classified[index].class)) && (classified[index].class === 'unknown' || classified[index].score >= (options.minClassificationScore ?? 0)))
 	}
 	if (mask === undefined && selected.length > 0) mask = createStreakMask(width, height, selected, options.mask)
 	if (mask !== undefined && (mask.width !== width || mask.height !== height || mask.raw.length !== width * height)) throw new RangeError('streak mask must match the source image dimensions')

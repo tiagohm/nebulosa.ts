@@ -8913,32 +8913,30 @@ console.log(mask.maskedPixels, mask.maskedFraction)
 
 ### Streak Classification
 
-Knowing what a trail is decides what to do with it: a satellite or an airplane is masked, a meteor may be the target, a moving object may be a discovery, a tracking failure or a defective sensor line is a problem of the setup, and a diffraction spike is part of a star. The shape of a trail alone cannot tell these apart: a long thin line can be a satellite, a meteor, or a sensor column. The classification therefore relies on context that only the caller has, such as predicted satellite tracks, meteor radiants, a tracking measurement, and earlier frames.
+Knowing what a trail is decides what to do with it: a satellite or an airplane is masked, a meteor may be the target, a moving object may be a discovery, a tracking failure or a defective sensor line is a problem of the setup, and a diffraction spike is part of a star. Context that only the caller has, such as predicted satellite tracks, meteor radiants, a tracking measurement, and earlier frames, identifies a trail with certainty; without it, the appearance of the trail still tells most of them apart. A satellite reflects sunlight steadily for the whole crossing, so its trail is as thin as the stars, straight, continuous, and level, or swells slowly where it glints. An aircraft flashes its strobes at regular intervals and carries separate navigation lights, so its trail is dashed or doubled by a parallel twin, and broad when out of focus. A meteor burns for a fraction of a second, so its trail flares or fades from one end to the other and is often wider than the stars.
 
-`classifyStreaks` interprets the streaks of [Straight Streak Detection](#straight-streak-detection) with a rule-based vote, not a trained model. Each evidence provider votes for one class with a weight, either as a primary cue (a geometric or field identification: a predicted track or a radiant matched through the WCS of the image, elongated field stars, two spikes crossing at one star, a defective line repeated across frames) or as a secondary cue (the morphology and the intensity profile). A class is named only when its primary evidence is strong enough and leads the others; otherwise the result is `unknown`, with the morphology among the alternatives, so a trail that only looks like a satellite is never named from its shape. The scores are uncalibrated weights, not probabilities, and should be validated on the images of the setup. No provider performs network or catalog access: missing context lowers the confidence instead of being looked up. Predicted tracks come from [Celestial Streak Tracks](#celestial-streak-tracks).
+`classifyStreaks` interprets the streaks of [Straight Streak Detection](#straight-streak-detection) with rules, not a trained model. It measures cues on each streak: its width against the stellar width, its straightness and coverage, the brightness profile along its centerline in units of the noise beside it, its relation to the other streaks and to the brightest stars, and its agreement with the context. An identification from context (a predicted track or a radiant matched through the WCS of the image, a field trailed along the same axis and scale, two spikes crossing at one bright star, a defective sensor line) decides first; otherwise the appearance decides. A class is named only when its score clears a gate and leads the next class by a margin; otherwise the streak is `unknown`. The score is a rule-based weight, not a probability, and should be validated on the images of the setup. No network or catalog is queried. Predicted tracks come from [Celestial Streak Tracks](#celestial-streak-tracks).
 
 ```ts
 import { classifyStreak, classifyStreaks } from 'nebulosa/src/imaging/analysis/streak/classifier'
-import { MorphologyStreakEvidence, TrajectoryStreakEvidence } from 'nebulosa/src/imaging/analysis/streak/evidence'
+import { evaluateStreakCues } from 'nebulosa/src/imaging/analysis/streak/cues'
 
 // streaks: Streak[] — from detectStreaks. image, stars: the frame and its detected stars.
 // wcs: the TAN or TAN-SIP header of the frame; satelliteTracks: [{ id, start, end }] with [ra, dec] endpoints in radians;
-// meteorRadiants: [{ id, rightAscension, declination }] in radians.
+// meteorRadiants: [{ id, rightAscension, declination }] in radians. Every context field is optional.
 const classifications = classifyStreaks(streaks, { image, stars, wcs, satelliteTracks, meteorRadiants })
 
 for (const c of classifications) {
-	console.log(c.class, c.confidence) // e.g. satellite with its total weight, or unknown
-	console.log(c.alternatives) // the other classes with a positive score, highest first
-	console.log(c.evidence.map((e) => [e.kind, e.score, e.id])) // the cues behind the decision, with the track or radiant id
+	console.log(c.class, c.score) // e.g. satellite 0.98, or unknown 0
+	console.log(c.cues) // what supports it, e.g. ['thin', 'straight', 'continuous', 'steady']
+	console.log(c.id) // the track or radiant that identified it, when one did
 }
 
-// One streak with a replaced provider list. The built-in defaultStreakEvidenceProviders are MorphologyStreakEvidence,
-// IntensityStreakEvidence, TrajectoryStreakEvidence, MeteorRadiantStreakEvidence, FieldCoherenceStreakEvidence, OpticalStreakEvidence, and SensorStreakEvidence.
-const geometric = classifyStreak(streaks[0], { wcs, satelliteTracks }, { providers: [new TrajectoryStreakEvidence(), new MorphologyStreakEvidence()] })
-console.log(geometric.class) // satellite when a predicted track matches strongly; the morphology alone leaves it unknown
+// One streak alone, without the other streaks of the frame (no parallel twins or spike families).
+console.log(classifyStreak(streaks[0], { image }).class)
 
-// The votes of one provider for a streak, given the context and the other streaks of the frame.
-console.log(new MorphologyStreakEvidence().evaluate(streaks[0], { stars }, streaks)) // e.g. a secondary satellite vote for a long, narrow trail
+// The strength in [0, 1] of every cue of one streak, given the context and the other streaks of the frame.
+console.log(evaluateStreakCues(streaks[0], { image, stars }, streaks).strengths) // e.g. { thin: 1, steady: 0.95, glint: 0, ... }
 ```
 
 ### Streak-Aware Stacking

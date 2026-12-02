@@ -446,16 +446,16 @@ describe('streak masking in stacking', () => {
 		expect(stackFrames(frames, { ...options, streaks: { enabled: true } }).referenceFrameIndex).toBe(1)
 	})
 
-	test('selected classes and classifier confidence preserve moving objects and respect authoritative masks', () => {
+	test('selected classes and classification scores preserve moving objects and respect authoritative masks', () => {
 		const streaks = [measuredStreak(3), measuredStreak(7), measuredStreak(11), measuredStreak(15)]
 		const streakClassifications: StreakClassification[] = [
-			{ class: 'satellite', confidence: 0.9, alternatives: [], evidence: [] },
-			{ class: 'movingObject', confidence: 0.9, alternatives: [], evidence: [] },
-			{ class: 'unknown', confidence: 0.9, alternatives: [], evidence: [] },
-			{ class: 'satellite', confidence: 0.2, alternatives: [], evidence: [] },
+			{ class: 'satellite', score: 0.9, cues: [] },
+			{ class: 'movingObject', score: 0.9, cues: [] },
+			{ class: 'unknown', score: 0, cues: [] },
+			{ class: 'satellite', score: 0.2, cues: [] },
 		]
 		const frame = { ...makeFrame(makeImage(18, 18, 1, 0.5), makeStars()), streaks, streakClassifications }
-		const options = { ...DEFAULT_STACK_OPTIONS, streaks: { enabled: true, classes: ['satellite', 'unknown'], minClassificationConfidence: 0.5 } } as const
+		const options = { ...DEFAULT_STACK_OPTIONS, streaks: { enabled: true, classes: ['satellite', 'unknown'], minClassificationScore: 0.5 } } as const
 		const result = stackFrames([frame], options)
 		expect(result.validityMask![3 * 18 + 8]).toBe(0)
 		expect(result.validityMask![7 * 18 + 8]).toBe(1)
@@ -468,28 +468,19 @@ describe('streak masking in stacking', () => {
 		expect(authoritative.diagnostics[0].streaks!.detectedCount).toBe(4)
 	})
 
-	test('classifier is optional and unknown detections follow the configured policy', () => {
-		let calls = 0
-		const classification = {
-			providers: [
-				{
-					id: 'count',
-					evaluate: () => {
-						calls++
-						return []
-					},
-				},
-			],
-		}
+	test('classifier is optional and detections follow the configured class policy', () => {
 		const frame = { ...makeFrame(makeImage(18, 18, 1, 0.2), makeStars()), streaks: [measuredStreak(8)] }
-		const detectorOnly = stackFrames([frame], { ...DEFAULT_STACK_OPTIONS, streaks: { enabled: true, classification } })
-		expect(calls).toBe(0)
+		const detectorOnly = stackFrames([frame], { ...DEFAULT_STACK_OPTIONS, streaks: { enabled: true, classification: { minimumScore: 0.9 } } })
+		expect(detectorOnly.diagnostics[0].streaks!.classes).toBeUndefined()
 		expect(detectorOnly.diagnostics[0].streaks!.maskedPixels).toBe(18)
-		for (const classes of [['satellite'], ['unknown']] as const) {
-			const result = stackFrames([frame], { ...DEFAULT_STACK_OPTIONS, streaks: { enabled: true, classification, classes } })
-			expect(result.diagnostics[0].streaks!.maskedPixels).toBe(classes[0] === 'unknown' ? 18 : 0)
+		// A row spanning the whole sensor is a sensor artifact.
+		for (const classes of [['satellite'], ['sensorArtifact']] as const) {
+			const result = stackFrames([frame], { ...DEFAULT_STACK_OPTIONS, streaks: { enabled: true, classes } })
+			expect(result.diagnostics[0].streaks!.classes).toMatchObject({ sensorArtifact: 1 })
+			expect(result.diagnostics[0].streaks!.maskedPixels).toBe(classes[0] === 'sensorArtifact' ? 18 : 0)
 		}
-		expect(calls).toBe(2)
+		const strict = stackFrames([frame], { ...DEFAULT_STACK_OPTIONS, streaks: { enabled: true, classification: { minimumScore: 1.1 }, classes: ['unknown'] } })
+		expect(strict.diagnostics[0].streaks!.maskedPixels).toBe(18)
 	})
 
 	test('disabled analysis ignores supplied masks and stale detector options exactly in batch and live', () => {

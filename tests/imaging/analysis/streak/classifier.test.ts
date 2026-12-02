@@ -5,20 +5,28 @@ import { meteorTrackGreatCircle, meteorTrackLength, meteorTrackPositionAngle } f
 import { time, Timescale } from '../../../../src/astronomy/time/time'
 import { PI, PIOVERTWO, TAU } from '../../../../src/core/constants'
 import { type CelestialStreakTrack, celestialStreakTrack, matchPredictedStreakTrack } from '../../../../src/imaging/analysis/streak/celestial'
-import type { StreakClass, StreakClassification, StreakClassificationContext, StreakClassificationStar, StreakEvidenceProvider } from '../../../../src/imaging/analysis/streak/classification.types'
+import type { StreakClassificationContext, StreakClassificationStar } from '../../../../src/imaging/analysis/streak/classification.types'
 import { classifyStreak, classifyStreaks } from '../../../../src/imaging/analysis/streak/classifier'
 import { normalizeStreakAngle } from '../../../../src/imaging/analysis/streak/geometry'
 import type { Streak } from '../../../../src/imaging/analysis/streak/types'
 import { measureTrackingQuality } from '../../../../src/imaging/analysis/tracking/quality'
 import type { Image } from '../../../../src/imaging/model/types'
-import { renderSyntheticStreak } from '../../../../src/imaging/synthetic/streak'
+import { renderSyntheticStreak, type SyntheticStreakProfile } from '../../../../src/imaging/synthetic/streak'
 import type { FitsHeader } from '../../../../src/io/formats/fits/fits'
 import { sphericalDestination, sphericalSeparation } from '../../../../src/math/numerical/geometry'
+import { mulberry32, normal } from '../../../../src/math/numerical/random'
 import { type Angle, arcsec, deg, normalizeAngle, normalizePI } from '../../../../src/math/units/angle'
 
 function image(width: number, height: number, fill = 0): Image {
 	const raw = new Float32Array(width * height).fill(fill)
 	return { raw, header: {}, metadata: { width, height, channels: 1, stride: width, pixelCount: width * height, strideInBytes: width * 4, pixelSizeInBytes: 4, bitpix: -32, bayer: undefined } }
+}
+
+function noisy(width: number, height: number, sigma: number, seed = 11): Image {
+	const frame = image(width, height, 0.1)
+	const noise = normal(mulberry32(seed), 0, sigma)
+	for (let index = 0; index < frame.raw.length; index++) frame.raw[index] += noise()
+	return frame
 }
 
 function measured(overrides: Partial<Streak> & Pick<Streak, 'start' | 'end'>): Streak {
@@ -46,15 +54,6 @@ function measured(overrides: Partial<Streak> & Pick<Streak, 'start' | 'end'>): S
 
 function tanWcs(overrides: Partial<FitsHeader> = {}): FitsHeader {
 	return { CTYPE1: 'RA---TAN', CTYPE2: 'DEC--TAN', CRPIX1: 50.5, CRPIX2: 50.5, CRVAL1: 0, CRVAL2: 0, CD1_1: -0.05, CD1_2: 0, CD2_1: 0, CD2_2: 0.05, ...overrides }
-}
-
-function score(result: StreakClassification, kind: StreakClass): number {
-	if (result.class === kind) return result.confidence
-	return result.alternatives.find((item) => item.class === kind)?.score ?? 0
-}
-
-function evidenceScore(result: StreakClassification, kind: string): number {
-	return result.evidence.find((item) => item.kind === kind)?.score ?? 0
 }
 
 function skyStreak(): Streak {
@@ -98,42 +97,105 @@ function trailedStars(): StreakClassificationStar[] {
 	return stars
 }
 
-test('keeps strong satellite morphology unnamed and below a track match', () => {
-	const streak = measured({ start: { x: 10, y: 40 }, end: { x: 190, y: 40 } })
-	const morphology = classifyStreak(streak)
-	expect(morphology.class).toBe('unknown')
-	expect(score(morphology, 'satellite')).toBeGreaterThan(0.3)
-	expect(score(morphology, 'satellite')).toBeLessThan(0.62)
-	expect(morphology.alternatives[0]?.class).toBe('satellite')
-	expect(evidenceScore(morphology, 'morphologyLinear')).toBeGreaterThan(0.9)
+// Classifies a 200 px horizontal trail of a 240 x 64 frame rendered with the given profile and width.
+function rendered(profile: SyntheticStreakProfile | undefined, overrides: Partial<Streak> = {}, frame = image(240, 64), intensity = 0.9) {
+	const segment = { start: { x: 20, y: 32 }, end: { x: 220, y: 32 } }
+	const width = overrides.width ?? 2.5
+	renderSyntheticStreak(frame, { ...segment, width, intensity, profile })
+	return classifyStreak(measured({ ...segment, ...overrides }), { image: frame })
+}
 
-	const frame = image(240, 80)
-	renderSyntheticStreak(frame, { start: streak.start, end: streak.end, width: 2.5, intensity: 0.8 })
-	const smooth = classifyStreak(streak, { image: frame })
-	expect(smooth.class).toBe('unknown')
-	expect(evidenceScore(smooth, 'intensitySmooth')).toBeGreaterThan(0.5)
-	expect(evidenceScore(smooth, 'intensityPeriodic')).toBe(0)
-	expect(score(smooth, 'satellite')).toBeGreaterThan(score(smooth, 'airplane'))
+test('names a long, thin, steady trail a satellite from its appearance', () => {
+	const result = rendered(undefined)
+	expect(result).toEqual({ class: 'satellite', score: 1, cues: ['thin', 'straight', 'continuous', 'steady'] })
+	expect(classifyStreak(measured({ start: { x: 10, y: 40 }, end: { x: 190, y: 40 } }))).toMatchObject({ class: 'satellite', score: 0.75 })
+	const faint = rendered(undefined, {}, noisy(240, 64, 0.002), 0.006)
+	expect(faint.class).toBe('satellite')
+	expect(faint.cues).toContain('steady')
 })
 
-test('names a satellite only when a caller-supplied track matches', () => {
+test('names a satellite that glints, and a meteor that flares', () => {
+	const glint = rendered({ type: 'gaussian', center: 0.5, sigma: 0.15 })
+	expect(glint.class).toBe('satellite')
+	expect(glint.cues).toContain('glint')
+
+	const frame = image(240, 64)
+	renderSyntheticStreak(frame, { start: { x: 20, y: 32 }, end: { x: 220, y: 32 }, width: 2.5, intensity: 0.2 })
+	const flare = rendered({ type: 'gaussian', center: 0.45, sigma: 0.025 }, {}, frame)
+	expect(flare).toEqual({ class: 'meteor', score: 1, cues: ['flare'] })
+})
+
+test('names a long tapered trail a satellite and a short or broad one a meteor', () => {
+	expect(rendered({ type: 'linear', start: 1, end: 0.1 }).class).toBe('satellite')
+
+	const shortFrame = image(80, 40)
+	renderSyntheticStreak(shortFrame, { start: { x: 10, y: 20 }, end: { x: 50, y: 20 }, width: 2.5, intensity: 0.9, profile: { type: 'linear', start: 1, end: 0.1 } })
+	const short = classifyStreak(measured({ start: { x: 10, y: 20 }, end: { x: 50, y: 20 } }), { image: shortFrame })
+	expect(short.class).toBe('meteor')
+	expect(short.cues).toEqual(['taper'])
+
+	const broad = rendered({ type: 'linear', start: 1, end: 0.1 }, { width: 14 }, image(240, 128))
+	expect(broad.class).toBe('meteor')
+	expect(broad.cues).toEqual(['taper', 'broad'])
+})
+
+test('names an aircraft from strobes or a parallel twin, and a broad continuous trail', () => {
+	const intervals = []
+	for (let start = 0; start < 1; start += 16 / 200) intervals.push({ start, end: Math.min(1, start + 8 / 200) })
+	const strobes = rendered({ type: 'segments', intervals }, { coverage: 0.6 })
+	expect(strobes.class).toBe('airplane')
+	expect(strobes.cues[0]).toBe('strobes')
+
+	const lights = [measured({ start: { x: 10, y: 40 }, end: { x: 210, y: 40 } }), measured({ start: { x: 12, y: 52 }, end: { x: 205, y: 52 } })]
+	expect(classifyStreaks(lights).map((result) => [result.class, result.cues[0]])).toEqual([
+		['airplane', 'parallelTrails'],
+		['airplane', 'parallelTrails'],
+	])
+
+	expect(classifyStreak(measured({ start: { x: 10, y: 40 }, end: { x: 210, y: 40 }, width: 16, rmsResidual: 2 }))).toMatchObject({ class: 'airplane', cues: ['broad', 'continuous'] })
+})
+
+test('names a collinear or widely spaced satellite train, not an aircraft or a tracking failure', () => {
+	const train = [20, 60, 100, 140].map((y) => measured({ start: { x: 10, y }, end: { x: 180, y } }))
+	expect(classifyStreaks(train).every((result) => result.class === 'satellite')).toBeTrue()
+	const collinear = [measured({ start: { x: 10, y: 40 }, end: { x: 180, y: 40 } }), measured({ start: { x: 200, y: 40 }, end: { x: 380, y: 40 } })]
+	expect(classifyStreaks(collinear).map((result) => result.class)).toEqual(['satellite', 'satellite'])
+})
+
+test('names a satellite or moving object only from a matching caller-supplied track', () => {
 	const header = tanWcs()
 	const streak = skyStreak()
-	const track = celestialStreakTrack(streak, header)
-	expect(track).toBeDefined()
-	const context: StreakClassificationContext = { wcs: header, satelliteTracks: [{ id: 'ISS', start: track!.start, end: track!.end }] }
+	const track = celestialStreakTrack(streak, header)!
+	const context: StreakClassificationContext = { wcs: header, satelliteTracks: [{ id: 'ISS', start: track.start, end: track.end }] }
 	const matched = classifyStreak(streak, context)
-	expect(matched.class).toBe('satellite')
-	expect(matched.confidence).toBeGreaterThan(0.75)
-	expect(matched.evidence.find((item) => item.kind === 'predictedTrack')?.id).toBe('ISS')
+	expect(matched).toMatchObject({ class: 'satellite', id: 'ISS' })
+	expect(matched.score).toBeGreaterThan(0.9)
+	expect(matched.cues[0]).toBe('predictedTrack')
+	expect(classifyStreak(streak, { wcs: header, satelliteTracks: [{ id: 'REV', start: track.end, end: track.start }] }).id).toBe('REV')
 
-	const reversed = classifyStreak(streak, { wcs: header, satelliteTracks: [{ id: 'REV', start: track!.end, end: track!.start }] })
-	expect(reversed.class).toBe('satellite')
+	const short = measured({ start: { x: 30, y: 40 }, end: { x: 52, y: 40 }, width: 3.1, length: 22 })
+	const stars = [0, 1, 2, 3, 4].map((index) => star(10 + index * 8, 12))
+	const hint = classifyStreak(short, { stars })
+	expect(hint.class).toBe('unknown')
+	expect(hint.score).toBe(0)
+	expect(hint.cues).toContain('short')
+	const ephemeris = celestialStreakTrack(short, header)!
+	expect(classifyStreak(short, { stars, wcs: header, movingObjectTracks: [{ id: '2024 AB', start: ephemeris.start, end: ephemeris.end }] })).toMatchObject({ class: 'movingObject', id: '2024 AB' })
+})
 
-	const ahead = sphericalDestination(track!.start[0], track!.start[1], track!.positionAngle, deg(20))
-	const farther = sphericalDestination(track!.start[0], track!.start[1], track!.positionAngle, deg(24))
-	const disjoint = classifyStreak(streak, { wcs: header, satelliteTracks: [{ start: ahead, end: farther }] })
-	expect(disjoint.class).not.toBe('satellite')
+test('lets a strong identification override the appearance, and competing ones stay unknown', () => {
+	const header = tanWcs()
+	const streak = skyStreak()
+	const track = celestialStreakTrack(streak, header)!
+	const prediction = { start: track.start, end: track.end }
+	expect(classifyStreak(streak, { wcs: header, movingObjectTracks: [{ id: 'NEO', ...prediction }] }).class).toBe('movingObject')
+	const both = classifyStreak(streak, { wcs: header, satelliteTracks: [{ id: 'SAT', ...prediction }], movingObjectTracks: [{ id: 'NEO', ...prediction }] })
+	expect(both.class).toBe('unknown')
+	expect(both.cues).toContain('predictedTrack')
+
+	const ahead = sphericalDestination(track.start[0], track.start[1], track.positionAngle, deg(20))
+	const farther = sphericalDestination(track.start[0], track.start[1], track.positionAngle, deg(24))
+	expect(classifyStreak(streak, { wcs: header, movingObjectTracks: [{ start: ahead, end: farther }] }).class).toBe('unknown')
 })
 
 test('drops a geometric satellite match whose exposure window misses the prediction', () => {
@@ -153,8 +215,9 @@ test('drops a geometric satellite match whose exposure window misses the predict
 		startTime,
 		satelliteTracks: [{ start: track.start, end: track.end, startTime: time(2460000, 0.4, Timescale.UTC), endTime: time(2460000, 0.5, Timescale.UTC) }],
 	})
-	expect(overlapping.class).toBe('satellite')
-	expect(missed.class).not.toBe('satellite')
+	expect(overlapping.id).toBe('TIMED')
+	expect(missed.id).toBeUndefined()
+	expect(missed.cues).not.toContain('predictedTrack')
 	expect(matchPredictedStreakTrack(track, { start: track.start, end: track.end })?.score).toBeGreaterThan(0.9)
 
 	const fast = classifyStreak(streak, {
@@ -163,7 +226,7 @@ test('drops a geometric satellite match whose exposure window misses the predict
 		startTime,
 		satelliteTracks: [{ id: 'FAST', start: track.start, end: track.end, startTime: time(2460000, 10 / 86400, Timescale.UTC), endTime: time(2460000, 11 / 86400, Timescale.UTC) }],
 	})
-	expect(fast.class).toBe('satellite')
+	expect(fast.id).toBe('FAST')
 	const fastComparison = matchPredictedStreakTrack(
 		track,
 		{ start: track.start, end: track.end, startTime: time(2460000, 10 / 86400, Timescale.UTC), endTime: time(2460000, 11 / 86400, Timescale.UTC) },
@@ -248,117 +311,41 @@ test('clips the same subarc when the prediction times run backwards', () => {
 	expect(reversedLate?.score).toBeCloseTo(forwardLate?.score ?? Number.NaN, 8)
 })
 
-test('keeps a dashed trail unnamed and ahead of a smooth satellite hypothesis', () => {
-	const frame = image(240, 64)
-	const intervals = []
-	for (let start = 0; start < 1; start += 16 / 200) intervals.push({ start, end: Math.min(1, start + 8 / 200) })
-	renderSyntheticStreak(frame, { start: { x: 20, y: 32 }, end: { x: 220, y: 32 }, width: 2, intensity: 0.9, profile: { type: 'segments', intervals } })
-	const streak = measured({ start: { x: 20, y: 32 }, end: { x: 220, y: 32 }, width: 2, coverage: 0.4 })
-	const result = classifyStreak(streak, { image: frame })
-	expect(result.class).toBe('unknown')
-	expect(evidenceScore(result, 'intensityPeriodic')).toBeGreaterThan(0.5)
-	expect(score(result, 'airplane')).toBeGreaterThan(score(result, 'satellite'))
-	expect(score(result, 'airplane')).toBeLessThan(0.62)
-})
-
-test('ranks a tapered or flared trail as a meteor without naming it from brightness alone', () => {
-	const taperedFrame = image(220, 64)
-	renderSyntheticStreak(taperedFrame, { start: { x: 20, y: 32 }, end: { x: 180, y: 32 }, width: 2.5, intensity: 0.9, profile: { type: 'linear', start: 1, end: 0 } })
-	const tapered = classifyStreak(measured({ start: { x: 20, y: 32 }, end: { x: 180, y: 32 } }), { image: taperedFrame })
-	expect(tapered.class).toBe('unknown')
-	expect(evidenceScore(tapered, 'intensityTapered')).toBeGreaterThan(0.6)
-	expect(score(tapered, 'meteor')).toBeGreaterThan(score(tapered, 'satellite'))
-
-	const flaredFrame = image(220, 64)
-	renderSyntheticStreak(flaredFrame, { start: { x: 20, y: 32 }, end: { x: 180, y: 32 }, width: 2.5, intensity: 0.9, profile: { type: 'gaussian', center: 0.5, sigma: 0.08 } })
-	const flared = classifyStreak(measured({ start: { x: 20, y: 32 }, end: { x: 180, y: 32 } }), { image: flaredFrame })
-	expect(flared.class).toBe('unknown')
-	expect(evidenceScore(flared, 'intensityFlared')).toBeGreaterThan(0.6)
-	expect(evidenceScore(flared, 'intensityPeriodic')).toBe(0)
-})
-
-test('names a meteor from either extension of the great circle', () => {
+test('names a meteor from either extension of a radiant great circle', () => {
 	const header = tanWcs()
 	const streak = skyStreak()
 	const track = celestialStreakTrack(streak, header)!
 	const outward = classifyStreak(streak, { wcs: header, meteorRadiants: [outwardRadiant(track)] })
-	expect(outward.class).toBe('meteor')
-	expect(outward.confidence).toBeGreaterThan(0.7)
-	expect(outward.evidence.find((item) => item.kind === 'meteorRadiant')?.id).toBe('PER')
+	expect(outward).toMatchObject({ class: 'meteor', id: 'PER', cues: ['radiant'] })
+	expect(outward.score).toBeGreaterThan(0.9)
 
 	const [rightAscension, declination] = sphericalDestination(track.end[0], track.end[1], track.positionAngle, deg(5))
-	const opposite = classifyStreak(streak, { wcs: header, meteorRadiants: [{ id: 'OPP', rightAscension, declination }] })
-	expect(opposite.class).toBe('meteor')
-	expect(opposite.confidence).toBeGreaterThan(0.7)
-	expect(opposite.evidence.find((item) => item.kind === 'meteorRadiant')?.id).toBe('OPP')
+	expect(classifyStreak(streak, { wcs: header, meteorRadiants: [{ id: 'OPP', rightAscension, declination }] })).toMatchObject({ class: 'meteor', id: 'OPP' })
+	expect(classifyStreak(streak, { wcs: header, meteorRadiants: [{ rightAscension: track.start[0], declination: track.start[1] + deg(30) }] }).class).not.toBe('meteor')
 
-	const offset = classifyStreak(streak, { wcs: header, meteorRadiants: [{ rightAscension: track.start[0], declination: track.start[1] + deg(30) }] })
-	expect(offset.class).not.toBe('meteor')
-	expect(score(offset, 'meteor')).toBeLessThan(score(outward, 'meteor'))
-})
-
-test('associates a high-declination trail with a radiant on its great circle', () => {
-	const header = tanWcs({ CRVAL2: 80 })
-	const streak = measured({ start: { x: 40.5, y: 49.5 }, end: { x: 60.5, y: 49.5 } })
-	const track = celestialStreakTrack(streak, header)!
-	const result = classifyStreak(streak, { wcs: header, meteorRadiants: [outwardRadiant(track, 'QUA')] })
-	expect(result.class).toBe('meteor')
-	expect(result.evidence.find((item) => item.kind === 'meteorRadiant')?.id).toBe('QUA')
-})
-
-test('keeps a short PSF-width trail unnamed until an ephemeris track matches', () => {
-	const stars = [0, 1, 2, 3, 4].map((index) => star(10 + index * 8, 12))
-	const streak = measured({ start: { x: 30, y: 40 }, end: { x: 52, y: 40 }, width: 3.1, length: 22 })
-	const morphology = classifyStreak(streak, { stars })
-	expect(morphology.class).toBe('unknown')
-	expect(morphology.alternatives[0]?.class).toBe('movingObject')
-	expect(evidenceScore(morphology, 'morphologyPsf')).toBeGreaterThan(0.7)
-
-	const header = tanWcs()
-	const track = celestialStreakTrack(streak, header)!
-	const matched = classifyStreak(streak, { stars, wcs: header, movingObjectTracks: [{ id: '2024 AB', start: track.start, end: track.end }] })
-	expect(matched.class).toBe('movingObject')
-	expect(matched.evidence.find((item) => item.kind === 'predictedTrack')?.id).toBe('2024 AB')
-})
-
-test('leaves competing satellite and moving-object predictions unnamed', () => {
-	const header = tanWcs()
-	const streak = skyStreak()
-	const track = celestialStreakTrack(streak, header)!
-	const prediction = { start: track.start, end: track.end }
-	const result = classifyStreak(streak, { wcs: header, satelliteTracks: [{ id: 'SAT', ...prediction }], movingObjectTracks: [{ id: 'NEO', ...prediction }] })
-	expect(result.class).toBe('unknown')
-	expect(score(result, 'satellite')).toBeGreaterThan(0.7)
-	expect(score(result, 'movingObject')).toBeGreaterThan(0.7)
-	expect(
-		result.evidence
-			.filter((item) => item.kind === 'predictedTrack')
-			.map((item) => item.id)
-			.sort((left, right) => (left === right ? 0 : left !== undefined && right !== undefined && left > right ? 1 : -1)),
-	).toEqual(['NEO', 'SAT'])
+	const polarHeader = tanWcs({ CRVAL2: 80 })
+	const polar = measured({ start: { x: 40.5, y: 49.5 }, end: { x: 60.5, y: 49.5 } })
+	expect(classifyStreak(polar, { wcs: polarHeader, meteorRadiants: [outwardRadiant(celestialStreakTrack(polar, polarHeader)!, 'QUA')] })).toMatchObject({ class: 'meteor', id: 'QUA' })
 })
 
 test('names tracking failure only for a coherent field aligned with the streak', () => {
 	const aligned = measured({ start: { x: 15, y: 50 }, end: { x: 85, y: 50 } })
 	const snapshot = { starCount: 40, usableStarCount: 30, elongatedFraction: 0.85, directionCoherence: 0.93, angle: 0 as Angle, medianTrail: 70, score: 0.9 }
-	expect(classifyStreak(aligned, { tracking: snapshot }).class).toBe('trackingFailure')
-	expect(classifyStreak(aligned, { tracking: { ...snapshot, angle: undefined } }).class).not.toBe('trackingFailure')
-	expect(classifyStreak(measured({ start: { x: 10, y: 40 }, end: { x: 210, y: 40 } }), { tracking: { ...snapshot, medianTrail: undefined } }).class).toBe('unknown')
-	expect(classifyStreak(measured({ start: { x: 10, y: 40 }, end: { x: 210, y: 40 } }), { tracking: { ...snapshot, medianTrail: 6 } }).class).not.toBe('trackingFailure')
+	expect(classifyStreak(aligned, { tracking: snapshot })).toMatchObject({ class: 'trackingFailure', score: 0.9, cues: ['fieldElongation'] })
+	expect(classifyStreak(aligned, { tracking: { ...snapshot, angle: undefined } }).class).toBe('unknown')
+	const long = measured({ start: { x: 10, y: 40 }, end: { x: 210, y: 40 } })
+	expect(classifyStreak(long, { tracking: { ...snapshot, medianTrail: undefined } })).toMatchObject({ class: 'unknown', cues: expect.arrayContaining(['fieldElongation', 'thin']) })
+	expect(classifyStreak(long, { tracking: { ...snapshot, medianTrail: 6 } }).class).toBe('satellite')
 	expect(classifyStreak(measured({ start: { x: 10, y: 40 }, end: { x: 18, y: 40 } }), { tracking: { ...snapshot, medianTrail: 6 } }).class).toBe('trackingFailure')
 	expect(classifyStreak(measured({ start: { x: 40, y: 20 }, end: { x: 70, y: 70 }, width: 4 }), { tracking: snapshot }).class).not.toBe('trackingFailure')
 	expect(classifyStreak(aligned, { tracking: { ...snapshot, elongatedFraction: 0.05, directionCoherence: 0.2, score: 0.1 } }).class).not.toBe('trackingFailure')
 
 	const frame = image(100, 100)
 	expect(classifyStreak(aligned, { image: frame, stars: trailedStars() }).class).toBe('trackingFailure')
-	const source = trailedStars()
-	const oneQuadrant: StreakClassificationStar[] = []
-	for (let index = 0; index < source.length; index++) {
-		const item = source[index]
-		oneQuadrant.push({ x: item.x > 50 ? item.x - 50 : item.x, y: item.y > 50 ? item.y - 50 : item.y, hfd: item.hfd, fwhm: item.fwhm, snr: item.snr, flux: item.flux, elongation: item.elongation, eccentricity: item.eccentricity, theta: item.theta, trailLength: item.trailLength })
-	}
+	const oneQuadrant = trailedStars().map((item) => Object.assign(item, { x: item.x > 50 ? item.x - 50 : item.x, y: item.y > 50 ? item.y - 50 : item.y }))
 	expect(classifyStreak(aligned, { image: frame, stars: oneQuadrant }).class).not.toBe('trackingFailure')
-	expect(classifyStreak(measured({ start: { x: 50, y: 20 }, end: { x: 50, y: 60 }, width: 4 }), { image: frame, stars: trailedStars() }).class).not.toBe('trackingFailure')
+	const unscaled = trailedStars().map((item) => Object.assign(item, { trailLength: undefined }))
+	expect(classifyStreak(aligned, { image: frame, stars: unscaled }).class).not.toBe('trackingFailure')
 })
 
 test('tracking snapshots retain their spatial safeguards in streak classification', () => {
@@ -378,82 +365,56 @@ test('tracking snapshots retain their spatial safeguards in streak classificatio
 	expect(classifyStreak(observed, { tracking: fieldQuality }).class).toBe('trackingFailure')
 })
 
-test('names tracking failure from stars only for a field-wide trail of the same scale', () => {
-	const frame = image(100, 100)
-	const aligned = measured({ start: { x: 15, y: 50 }, end: { x: 85, y: 50 } })
-	const source = trailedStars()
-	const unscaled: StreakClassificationStar[] = []
-	const shortTrails: StreakClassificationStar[] = []
-	for (let index = 0; index < source.length; index++) {
-		const item = source[index]
-		unscaled.push({ x: item.x, y: item.y, hfd: item.hfd, fwhm: item.fwhm, snr: item.snr, flux: item.flux, elongation: item.elongation, eccentricity: item.eccentricity, theta: item.theta })
-		shortTrails.push({ x: item.x, y: item.y, hfd: item.hfd, fwhm: item.fwhm, snr: item.snr, flux: item.flux, elongation: item.elongation, eccentricity: item.eccentricity, theta: item.theta, trailLength: 6 })
-	}
-	expect(classifyStreak(aligned, { image: frame, stars: source }).class).toBe('trackingFailure')
-	expect(classifyStreak(aligned, { image: frame, stars: unscaled }).class).not.toBe('trackingFailure')
-	expect(classifyStreak(measured({ start: { x: 10, y: 40 }, end: { x: 210, y: 40 } }), { image: frame, stars: shortTrails }).class).not.toBe('trackingFailure')
-
-	const local: StreakClassificationStar[] = []
-	for (let index = 0; index < 12; index++) local.push(star(10 + index, 12, { elongation: 2.2, theta: 0, trailLength: 70 }))
-	local.push(star(80, 12), star(12, 80), star(80, 80))
-	expect(classifyStreak(aligned, { image: frame, stars: local }).class).not.toBe('trackingFailure')
-})
-
-test('does not treat a parallel train of long trails as tracking failure', () => {
-	const streaks = [20, 40, 60, 80, 100, 120].map((y) => measured({ start: { x: 10, y }, end: { x: 180, y } }))
-	const results = classifyStreaks(streaks)
-	expect(results.every((result) => result.class !== 'trackingFailure')).toBeTrue()
-	expect(results.every((result) => result.class === 'unknown')).toBeTrue()
-})
-
-test('names a full-span hot column and a repeated sensor locus, but not a short trail', () => {
-	const frame = image(80, 100)
+test('names a full-span hot column and a repeated sensor locus over the appearance', () => {
 	const column = measured({ start: { x: 40, y: 1 }, end: { x: 40, y: 99 }, width: 1.1, clippedAtBorder: true })
-	expect(classifyStreak(column, { image: frame }).class).toBe('sensorArtifact')
-	expect(evidenceScore(classifyStreak(column, { image: frame }), 'sensorLine')).toBeGreaterThan(0.8)
+	expect(classifyStreak(column, { image: image(80, 100) })).toMatchObject({ class: 'sensorArtifact', score: 1, cues: ['sensorLine'] })
 
-	const short = measured({ start: { x: 10, y: 20 }, end: { x: 40, y: 20 }, width: 3 })
-	expect(classifyStreak(short, { image: image(200, 200) }).class).not.toBe('sensorArtifact')
-
-	const diagonal = measured({ start: { x: 20, y: 20 }, end: { x: 90, y: 90 }, width: 4 })
-	const repeated = classifyStreak(diagonal, { priorFrames: [{ streaks: [measured({ start: { x: 20.2, y: 20.2 }, end: { x: 90.2, y: 90.2 }, width: 4 })] }] })
-	expect(repeated.class).toBe('sensorArtifact')
-	expect(evidenceScore(repeated, 'sensorPersistence')).toBeGreaterThan(0.9)
-	const moved = classifyStreak(diagonal, { priorFrames: [{ streaks: [measured({ start: { x: 20, y: 32 }, end: { x: 90, y: 102 }, width: 4 })] }] })
-	expect(moved.class).not.toBe('sensorArtifact')
+	const diagonal = measured({ start: { x: 20, y: 20 }, end: { x: 120, y: 120 }, width: 2.5 })
+	expect(classifyStreak(diagonal).class).toBe('satellite')
+	const repeated = classifyStreak(diagonal, { priorFrames: [{ streaks: [measured({ start: { x: 20.2, y: 20.2 }, end: { x: 120.2, y: 120.2 } })] }] })
+	expect(repeated).toMatchObject({ class: 'sensorArtifact', cues: ['sensorPersistence'] })
+	expect(classifyStreak(diagonal, { priorFrames: [{ streaks: [measured({ start: { x: 20, y: 32 }, end: { x: 120, y: 132 } })] }] }).class).toBe('satellite')
 })
 
-test('requires more than one axis through a bright star before naming an optical artifact', () => {
+test('needs a second axis through a bright star to name an optical artifact', () => {
 	const bright = star(50, 100, { snr: 80, flux: 500 })
-	const horizontal = measured({ start: { x: 20, y: 100 }, end: { x: 80, y: 100 }, width: 2.5 })
+	const horizontal = measured({ start: { x: 20, y: 100 }, end: { x: 80, y: 100 } })
 	const single = classifyStreak(horizontal, { stars: [bright] })
 	expect(single.class).toBe('unknown')
-	expect(single.alternatives[0]?.class).toBe('opticalArtifact')
-	expect(evidenceScore(single, 'opticalAlignment')).toBe(1)
-	expect(evidenceScore(single, 'opticalSpikeFamily')).toBe(0)
+	expect(single.cues).toContain('brightStar')
 
-	const vertical = measured({ start: { x: 50, y: 70 }, end: { x: 50, y: 130 }, width: 2.5 })
+	const vertical = measured({ start: { x: 50, y: 70 }, end: { x: 50, y: 130 } })
 	const family = classifyStreaks([horizontal, vertical], { stars: [bright], image: image(200, 200) })
-	expect(family.map((result) => result.class)).toEqual(['opticalArtifact', 'opticalArtifact'])
-
-	expect(evidenceScore(classifyStreak(horizontal, { stars: [star(50, 100, { snr: 8 })] }), 'opticalAlignment')).toBe(0)
-	expect(evidenceScore(classifyStreak(measured({ start: { x: 10, y: 50 }, end: { x: 40, y: 50 } }), { stars: [star(120, 50, { snr: 80 })] }), 'opticalAlignment')).toBe(0)
+	expect(family.map((result) => [result.class, result.cues])).toEqual([
+		['opticalArtifact', ['spikeFamily', 'brightStar']],
+		['opticalArtifact', ['spikeFamily', 'brightStar']],
+	])
 })
 
-test('stays unknown without WCS, time, or other context and repeats deterministically', () => {
-	const streak = measured({ start: { x: 5, y: 5 }, end: { x: 12, y: 7 }, width: 4, linearity: 0.6, coverage: 0.4, snr: 3 })
-	const once = classifyStreak(streak)
-	const twice = classifyStreak(streak)
-	expect(once.class).toBe('unknown')
-	expect(twice).toEqual(once)
+test('stays unknown for a weak blob, reports its cues, and repeats deterministically', () => {
+	const blob = measured({ start: { x: 5, y: 5 }, end: { x: 12, y: 7 }, width: 4, linearity: 0.6, coverage: 0.4, snr: 3 })
+	const once = classifyStreak(blob)
+	expect(once).toEqual({ class: 'unknown', score: 0, cues: ['thin'] })
+	expect(classifyStreak(blob)).toEqual(once)
+	expect(classifyStreak(blob, {}, { minimumScore: 0 }).class).toBe('unknown')
 
+	const frame = image(80, 100)
+	const column = measured({ start: { x: 40, y: 1 }, end: { x: 40, y: 99 }, width: 1.1, clippedAtBorder: true })
+	expect(classifyStreaks([blob, column, blob], { image: frame }).map((result) => result.class)).toEqual(['unknown', 'sensorArtifact', 'unknown'])
+	expect(classifyStreaks([])).toEqual([])
+	expect(() => classifyStreak(skyStreak(), { meteorRadiants: [{ rightAscension: 0, declination: 0 }] })).not.toThrow()
+})
+
+test('honours the score and margin gates', () => {
+	const streak = measured({ start: { x: 10, y: 40 }, end: { x: 190, y: 40 } })
+	expect(classifyStreak(streak).class).toBe('satellite')
+	expect(classifyStreak(streak, {}, { minimumScore: 0.8 }).class).toBe('unknown')
 	const header = tanWcs()
 	const sky = skyStreak()
 	const track = celestialStreakTrack(sky, header)!
-	const contextual = classifyStreak(sky, { wcs: header, satelliteTracks: [{ id: 'A', start: track.start, end: track.end }] })
-	expect(classifyStreak(sky, { wcs: header, satelliteTracks: [{ id: 'A', start: track.start, end: track.end }] })).toEqual(contextual)
-	expect(() => classifyStreak(sky, { satelliteTracks: [{ start: track.start, end: track.end }], meteorRadiants: [{ rightAscension: 0, declination: 0 }] })).not.toThrow()
-	expect(classifyStreak(sky, { meteorRadiants: [{ rightAscension: 0, declination: 0 }] }).class).toBe('unknown')
+	const tied: StreakClassificationContext = { wcs: header, satelliteTracks: [{ id: 'SAT', start: track.start, end: track.end }], movingObjectTracks: [{ id: 'NEO', start: track.start, end: track.end }] }
+	expect(classifyStreak(sky, tied).class).toBe('unknown')
+	expect(classifyStreak(sky, tied, { minimumMargin: 0 })).toMatchObject({ class: 'satellite', id: 'SAT' })
 })
 
 test('converts streaks across the right-ascension branch cut and near the pole', () => {
@@ -481,21 +442,7 @@ test('converts streaks across the right-ascension branch cut and near the pole',
 	const separation = sphericalSeparation(polarStart[0], polarStart[1], polarEnd[0], polarEnd[1])
 	expect(polar.length).toBeCloseTo(separation, 8)
 	expect(Math.abs(normalizePI(polarEnd[0] - polarStart[0]))).toBeGreaterThan(polar.length * 5)
-	expect(classifyStreak(streak, { wcs: header, satelliteTracks: [{ id: 'WRAP', start: track.start, end: track.end }] }).class).toBe('satellite')
-})
-
-test('preserves input order and lets a caller replace the providers', () => {
-	const frame = image(80, 100)
-	const blob = measured({ start: { x: 5, y: 5 }, end: { x: 12, y: 6 }, width: 4, linearity: 0.5, coverage: 0.3, snr: 2 })
-	const column = measured({ start: { x: 40, y: 1 }, end: { x: 40, y: 99 }, width: 1.1, clippedAtBorder: true })
-	expect(classifyStreaks([blob, column, blob], { image: frame }).map((result) => result.class)).toEqual(['unknown', 'sensorArtifact', 'unknown'])
-
-	const provider: StreakEvidenceProvider = { id: 'forced', evaluate: () => [{ class: 'airplane', score: 1, weight: 1, tier: 'primary', evidence: [{ kind: 'test-provider', score: 1 }] }] }
-	const forced = classifyStreak(blob, {}, { providers: [provider] })
-	expect(forced.class).toBe('airplane')
-	expect(forced.confidence).toBe(1)
-	expect(forced.evidence.map((item) => item.kind)).toEqual(['test-provider'])
-	expect(classifyStreaks([], {}, { providers: [] })).toEqual([])
+	expect(classifyStreak(streak, { wcs: header, satelliteTracks: [{ id: 'WRAP', start: track.start, end: track.end }] }).id).toBe('WRAP')
 })
 
 test('matches a high-declination subarc of the same great circle', () => {
