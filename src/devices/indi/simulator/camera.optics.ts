@@ -82,6 +82,13 @@ export function cameraPixelScale(pixelSize: number, focalLength: number): Angle 
 	return arcsec(pixelScale(pixelSize, focalLength))
 }
 
+// Returns the optics of a frame with the best focus moved by `shift` steps, the shift of the filter in the
+// light path; `optics` itself when there is no shift or the focus model is disabled (best focus zero),
+// which no filter enables. Allocates a new state otherwise.
+export function opticsWithFocusShift(optics: CameraOpticsState, shift: number | undefined): CameraOpticsState {
+	return !shift || optics.bestFocus === 0 ? optics : { ...optics, bestFocus: optics.bestFocus + shift }
+}
+
 // Telescope, image path, focus model and aberrations.
 export class CameraOptics extends SimulatorComponent {
 	readonly #telescope: ReturnType<typeof makeBoundNumberVector>

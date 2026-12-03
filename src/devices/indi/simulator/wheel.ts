@@ -4,9 +4,11 @@ import { BoardSimulator, type BoardSimulatorOptions } from './board'
 import type { ClientSimulator } from './client'
 import { WheelCarousel } from './wheel.carousel'
 import { type WheelSimulatorConfig, type WheelSimulatorConfigOverride, wheelSimulatorConfig } from './wheel.config'
+import { WheelFocusShifts } from './wheel.focus'
 import { WheelNames } from './wheel.names'
 
-// Simulated filter wheel: a board with the turning carousel and the filter names.
+// Simulated filter wheel: a board with the turning carousel, the filter names, and the focus shift of
+// each filter.
 
 // Options of a simulated filter wheel.
 export interface WheelSimulatorOptions extends BoardSimulatorOptions {
@@ -23,6 +25,7 @@ export class WheelSimulator extends BoardSimulator {
 
 	readonly #carousel: WheelCarousel
 	readonly #names: WheelNames
+	readonly #focus: WheelFocusShifts
 
 	constructor(
 		name: string,
@@ -34,7 +37,8 @@ export class WheelSimulator extends BoardSimulator {
 		this.configuration = wheelSimulatorConfig(options?.config)
 		this.#carousel = new WheelCarousel(this.bus, this.configuration, () => this.isConnected)
 		this.#names = new WheelNames(this.bus, this.configuration)
-		this.install(this.#carousel, this.#names)
+		this.#focus = new WheelFocusShifts(this.bus, this.configuration)
+		this.install(this.#carousel, this.#names, this.#focus)
 	}
 
 	// Slot in the light path, from 1.
@@ -50,6 +54,11 @@ export class WheelSimulator extends BoardSimulator {
 	// Name of every slot, in slot order.
 	get names() {
 		return this.#names.names
+	}
+
+	// Shift of the best focus by the filter in the light path, focuser steps.
+	get focusShift() {
+		return this.#focus.shift(this.#carousel.slot)
 	}
 
 	// Starts turning to `slot`.

@@ -9,7 +9,7 @@ import { CameraFlatField } from './camera.flat'
 import { CameraGuidePort } from './camera.guideport'
 import { type CameraLinkManagers, CameraLinks, type ExposurePointing } from './camera.links'
 import { CameraNoise } from './camera.noise'
-import { CameraOptics, cameraPixelScale } from './camera.optics'
+import { CameraOptics, cameraPixelScale, opticsWithFocusShift } from './camera.optics'
 import { cameraFrameHeader, CameraOutput, encodeCameraFrame } from './camera.output'
 import { CameraPsf } from './camera.psf'
 import { CameraReadout } from './camera.readout'
@@ -323,9 +323,10 @@ export class CameraSimulator extends DeviceSimulator {
 		const config = this.configuration
 		const sensor = this.#sensor
 		const readout = this.#readout.snapshot()
-		const optics = this.#optics.snapshot()
-		const scene = this.#sky.snapshot()
 		const accessories = this.#links.accessories()
+		// The filter in the light path moves the best focus, as its thickness and passband do.
+		const optics = opticsWithFocusShift(this.#optics.snapshot(), accessories.focusShift)
+		const scene = this.#sky.snapshot()
 		const temperature = this.#cooler.temperature
 		const reference = this.#noise.referenceExposure
 		const exposureScale = duration / reference

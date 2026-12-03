@@ -8,6 +8,7 @@ import type { WheelManager } from '../manager/wheel'
 import type { ClientSimulator } from './client'
 import { FocuserSimulator } from './focuser'
 import { MountSimulator } from './mount'
+import { WheelSimulator } from './wheel'
 
 // Device links of the simulated camera: the mount, focuser, rotator and filter wheel it snoops, and
 // what it reads from them when an exposure opens and closes. A simulated device is reached through its
@@ -70,6 +71,9 @@ export interface ExposureAccessories {
 	readonly rotatorAngle?: number
 	// Name of the selected filter.
 	readonly filter?: string
+	// Shift of the best focus by the filter in the light path, steps: that of a simulated wheel; a real
+	// wheel shifts nothing.
+	readonly focusShift?: number
 }
 
 // Names of the snooped devices, as ACTIVE_DEVICES holds them.
@@ -161,6 +165,7 @@ export class CameraLinks {
 		const rotator = this.rotator
 		const wheel = this.wheel
 		const focuserSimulator = focuser !== undefined ? this.client.get(focuser.name) : undefined
+		const wheelSimulator = wheel !== undefined ? this.client.get(wheel.name) : undefined
 
 		return {
 			focusPosition: focuserSimulator instanceof FocuserSimulator ? focuserSimulator.effectivePosition : focuser?.position.value,
@@ -169,6 +174,7 @@ export class CameraLinks {
 			focuserTemperature: focuser?.hasThermometer ? focuser.temperature : undefined,
 			rotatorAngle: rotator?.angle.value,
 			filter: wheel !== undefined ? wheel.names[wheel.position] : undefined,
+			focusShift: wheelSimulator instanceof WheelSimulator ? wheelSimulator.focusShift : undefined,
 		}
 	}
 }

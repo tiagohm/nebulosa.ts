@@ -42,6 +42,31 @@ describe.skipIf(SKIP)('wheel simulator', () => {
 		expect(manager.properties.length).toBe(0)
 	})
 
+	test('shifts the focus by the filter in the light path, editable per slot', async () => {
+		const handler = new IndiClientHandlerSet()
+		const manager = new WheelManager()
+		handler.add(manager)
+
+		using client = new ClientSimulator('wheel', handler)
+		using simulator = new WheelSimulator('Wheel Simulator', client, { config: { focusShifts: [0, 120, -80] } })
+		const wheel = manager.get(client, simulator.name)!
+
+		manager.connect(wheel)
+		await waitUntil(() => wheel.connected)
+		expect(simulator.focusShift).toBe(0)
+
+		manager.moveTo(wheel, 1)
+		await waitUntil(() => !wheel.moving && wheel.position === 1, 3000)
+		expect(simulator.focusShift).toBe(120)
+
+		client.sendNumber({ device: simulator.name, name: 'SIMULATOR_FOCUS_SHIFT', elements: { FOCUS_SHIFT_2: 45 } })
+		expect(simulator.focusShift).toBe(45)
+
+		manager.moveTo(wheel, 5)
+		await waitUntil(() => !wheel.moving && wheel.position === 5, 3000)
+		expect(simulator.focusShift).toBe(0)
+	})
+
 	test('cancels a pending move when returning to the current slot', async () => {
 		const handler = new IndiClientHandlerSet()
 		const manager = new WheelManager()

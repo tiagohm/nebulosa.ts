@@ -11,12 +11,14 @@ import { GuideOutputManager } from '../../../../src/devices/indi/manager/guideou
 import { MountManager } from '../../../../src/devices/indi/manager/mount'
 import { RotatorManager } from '../../../../src/devices/indi/manager/rotator'
 import { ThermometerManager } from '../../../../src/devices/indi/manager/thermometer'
+import { WheelManager } from '../../../../src/devices/indi/manager/wheel'
 import { CameraSimulator } from '../../../../src/devices/indi/simulator/camera'
 import { ClientSimulator } from '../../../../src/devices/indi/simulator/client'
 import { FocuserSimulator } from '../../../../src/devices/indi/simulator/focuser'
 import { MountSimulator } from '../../../../src/devices/indi/simulator/mount'
 import { RotatorSimulator } from '../../../../src/devices/indi/simulator/rotator'
 import type { CatalogSource } from '../../../../src/devices/indi/simulator/types'
+import { WheelSimulator } from '../../../../src/devices/indi/simulator/wheel'
 import { readImageFromBuffer } from '../../../../src/imaging/model/image'
 import type { ImageRawType } from '../../../../src/imaging/model/types'
 import { mulberry32 } from '../../../../src/math/numerical/random'
@@ -1612,6 +1614,53 @@ describe.skipIf(SKIP)('camera simulator', () => {
 		expect(defocusedSumPixel).toBeGreaterThan(0)
 
 		expect(defocusedSumPixel).toBeLessThan(focusedSumPixel)
+	})
+
+	test('camera adds the focus shift of the filter in the light path to its best focus', async () => {
+		const handler = new IndiClientHandlerSet()
+		const cameraManager = new CameraManager()
+		const focuserManager = new FocuserManager()
+		const wheelManager = new WheelManager()
+		const frameReceiver = new CameraFrameReceiver()
+
+		handler.add(cameraManager)
+		handler.add(focuserManager)
+		handler.add(wheelManager)
+		cameraManager.addHandler(frameReceiver)
+
+		using client = new ClientSimulator('mount', handler)
+		using cameraSimulator = new CameraSimulator('Camera Simulator', client, { focuserManager, wheelManager })
+		using focuserSimulator = new FocuserSimulator('Focuser Simulator', client)
+		using wheelSimulator = new WheelSimulator('Wheel Simulator', client, { config: { focusShifts: [0, 30000] } })
+
+		const focuser = focuserManager.get(client, focuserSimulator.name)!
+		const wheel = wheelManager.get(client, wheelSimulator.name)!
+		const camera = cameraManager.get(client, cameraSimulator.name)!
+		focuserManager.connect(focuser)
+		wheelManager.connect(wheel)
+		cameraManager.connect(camera)
+		await waitUntil(() => focuser.connected && wheel.connected && camera.connected)
+		cameraManager.snoop(camera, undefined, focuser, wheel)
+
+		// Sum of the pixels of a short frame, larger when the stars are sharper.
+		async function frameSum() {
+			const count = frameReceiver.length
+			cameraSimulator.startExposure(0.05)
+			await waitUntil(() => frameReceiver.length > count, 10000, 50)
+			return sumPixels((await readImageFromBuffer(frameReceiver.lastFrame))!.raw)
+		}
+
+		const focused = await frameSum()
+
+		wheelManager.moveTo(wheel, 1)
+		await waitUntil(() => !wheel.moving && wheel.position === 1, 3000)
+		const shifted = await frameSum()
+		expect(shifted).toBeLessThan(focused)
+
+		focuserManager.moveTo(focuser, 80000)
+		await waitUntil(() => focuser.moving)
+		await waitUntil(() => !focuser.moving, 3000)
+		expect(await frameSum()).toBeGreaterThan(shifted)
 	})
 })
 
