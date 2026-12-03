@@ -315,6 +315,16 @@ test('reads the vectors of a managed device and of its sub-device proxies', () =
 	expect(registry.has(makeDevice(DEFAULT_CAMERA, client, 'Other'))).toBeFalse()
 })
 
+test('a device carries the unique id its DRIVER_INFO declares, and none without one', () => {
+	const { elements } = driverInfo('Cam', DeviceInterfaceType.CCD)
+	const camera = makeDevice(DEFAULT_CAMERA, client, 'Cam', { ...elements, DRIVER_UID: { name: 'DRIVER_UID', value: 'b8e2f3a4-0c1d' } })
+	const thermometer = proxyDevice(camera, 'thermometer', 'thermometer')
+
+	expect(camera.uniqueId).toBe('b8e2f3a4-0c1d')
+	expect(thermometer.uniqueId).toBe('b8e2f3a4-0c1d')
+	expect(makeDevice(DEFAULT_CAMERA, client, 'Other', elements).uniqueId).toBeUndefined()
+})
+
 describe('managers', () => {
 	test('a private registry keeps only the managed devices', () => {
 		const manager = new WheelManager()

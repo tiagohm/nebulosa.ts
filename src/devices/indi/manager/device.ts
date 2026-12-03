@@ -447,6 +447,8 @@ export function makeDevice<D extends Device>(model: D, client: Client, name: str
 	device.name = name
 	device[CLIENT] = client
 	device.driver = { executable: driver?.DRIVER_EXEC?.value ?? '', version: driver?.DRIVER_VERSION?.value ?? '' }
+	const uniqueId = driver?.DRIVER_UID?.value
+	if (uniqueId) device.uniqueId = uniqueId
 	device.client = { type: client.type, id: client.id }
 
 	return device

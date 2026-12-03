@@ -296,8 +296,10 @@ abstract class AlpacaDevice {
 	protected abstract readonly deviceStateEndpoints: readonly string[] // Used when DeviceState is not supported
 	protected readonly runningEndpoints: readonly string[] = [] // Endpoints should run on each update
 
-	// Read-only driver/identification property.
-	protected readonly driverInfo = makeTextVector('', 'DRIVER_INFO', 'Driver Info', GENERAL_INFO, 'ro', ['DRIVER_INTERFACE', 'Interface', ''], ['DRIVER_EXEC', 'Exec', ''], ['DRIVER_VERSION', 'Version', '1.0'], ['DRIVER_NAME', 'Name', ''])
+	// Read-only driver/identification property. DRIVER_EXEC carries the UniqueID for the INDI view, and DRIVER_UID
+	// carries it explicitly, read into Device.uniqueId: the identity Alpaca guarantees never changes, whatever endpoint,
+	// device number, or name the server gives the device.
+	protected readonly driverInfo = makeTextVector('', 'DRIVER_INFO', 'Driver Info', GENERAL_INFO, 'ro', ['DRIVER_INTERFACE', 'Interface', ''], ['DRIVER_EXEC', 'Exec', ''], ['DRIVER_VERSION', 'Version', '1.0'], ['DRIVER_NAME', 'Name', ''], ['DRIVER_UID', 'Unique ID', ''])
 	// Connect/disconnect switch property.
 	protected readonly connection = makeSwitchVector('', 'CONNECTION', 'Connection', MAIN_CONTROL, 'OneOfMany', 'rw', ['CONNECT', 'Connect', false], ['DISCONNECT', 'Disconnect', true])
 	// Names of related devices this one snoops (mount/focuser/wheel/rotator) for cross-device data.
@@ -333,6 +335,7 @@ abstract class AlpacaDevice {
 		this.driverInfo.device = name
 		this.driverInfo.elements.DRIVER_NAME.value = name
 		this.driverInfo.elements.DRIVER_EXEC.value = device.UniqueID
+		this.driverInfo.elements.DRIVER_UID.value = device.UniqueID
 		this.driverInfo.elements.DRIVER_INTERFACE.value = DRIVER_INTERFACES[device.DeviceType.toUpperCase() as never]
 
 		this.connection.device = name

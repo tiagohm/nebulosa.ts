@@ -112,6 +112,9 @@ export interface Device {
 	name: string
 	connected: boolean
 	readonly driver: Readonly<DriverInfo>
+	// Identifier the protocol guarantees for this device whatever endpoint reaches it, and never changes: the Alpaca
+	// UniqueID of its configured device. Absent when the protocol gives none, as INDI does.
+	readonly uniqueId?: string
 	readonly client: Readonly<ClientInfo>
 	readonly [CLIENT]?: Client
 }
