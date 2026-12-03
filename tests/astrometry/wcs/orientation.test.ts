@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import { plateSolutionFrom } from '../../../src/astrometry/solvers/platesolver'
 import { cdFromCdelt, DEC_TAN, DEC_TAN_SIP, RA_TAN, RA_TAN_SIP, tanProject, tanUnproject } from '../../../src/astrometry/wcs/fits.wcs'
-import { imageTopPositionAngle, imageTopPositionAngleAt } from '../../../src/astrometry/wcs/orientation'
+import { imageTopPositionAngle, imageTopPositionAngleAt, positionAngleError } from '../../../src/astrometry/wcs/orientation'
 import { PI, TAU } from '../../../src/core/constants'
 import type { FitsHeader } from '../../../src/io/formats/fits/fits'
 import { sphericalPositionAngle } from '../../../src/math/numerical/geometry'
-import { deg, normalizeAngle } from '../../../src/math/units/angle'
+import { deg, normalizeAngle, toDeg } from '../../../src/math/units/angle'
 
 // Plate scale of the synthetic headers, degrees per pixel (1″).
 const SCALE = 1 / 3600
@@ -202,5 +202,16 @@ describe('image top position angle at a sky position', () => {
 
 		expect(imageTopPositionAngleAt(solution, ra, dec)).toBe(centre)
 		expect(imageTopPositionAngleAt(solution, solution.rightAscension + PI, -solution.declination)).toBe(centre)
+	})
+})
+
+describe('position angle error', () => {
+	test('wraps to a half turn or a whole turn', () => {
+		expect(toDeg(positionAngleError(deg(10), deg(350), false))).toBeCloseTo(20, 9)
+		expect(toDeg(positionAngleError(deg(350), deg(10), false))).toBeCloseTo(-20, 9)
+		expect(toDeg(positionAngleError(deg(190), deg(10), true))).toBeCloseTo(0, 9)
+		expect(toDeg(positionAngleError(deg(100), deg(0), true))).toBeCloseTo(-80, 9)
+		expect(toDeg(positionAngleError(deg(90), deg(0), true))).toBeCloseTo(90, 9)
+		expect(toDeg(positionAngleError(deg(180), deg(0), false))).toBeCloseTo(180, 9)
 	})
 })

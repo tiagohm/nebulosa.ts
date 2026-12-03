@@ -36,7 +36,6 @@ import {
 	centeringStalled,
 	exposureMidpoint,
 	plannedRotation,
-	positionAngleError,
 	responseCheck,
 } from '../../../src/observation/mount/centering'
 import { applyPointingOffset, computePointingError } from '../../../src/observation/mount/pointing'
@@ -800,15 +799,6 @@ describe('centering with a rotator', () => {
 })
 
 describe('rotation planning', () => {
-	test('the PA error wraps to a half turn or a whole turn', () => {
-		expect(toDeg(positionAngleError(deg(10), deg(350), false))).toBeCloseTo(20, 9)
-		expect(toDeg(positionAngleError(deg(350), deg(10), false))).toBeCloseTo(-20, 9)
-		expect(toDeg(positionAngleError(deg(190), deg(10), true))).toBeCloseTo(0, 9)
-		expect(toDeg(positionAngleError(deg(100), deg(0), true))).toBeCloseTo(-80, 9)
-		expect(toDeg(positionAngleError(deg(90), deg(0), true))).toBeCloseTo(90, 9)
-		expect(toDeg(positionAngleError(deg(180), deg(0), false))).toBeCloseTo(180, 9)
-	})
-
 	test('the response check learns, confirms, reverses, is inconclusive for a tiny rotation, and fails without response', () => {
 		expect(responseCheck(2, 9.9, 10, undefined, 'NORMAL')).toMatchObject({ sense: 1, source: 'learned' })
 		expect(responseCheck(2, -10.1, 10, 1, 'NORMAL')).toMatchObject({ sense: -1, source: 'relearned' })

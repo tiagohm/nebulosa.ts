@@ -1,10 +1,9 @@
 import { unlink } from 'fs/promises'
 import { basename, dirname } from 'path'
 import type { Parity, PlateSolution } from '../../astrometry/solvers/platesolver'
-import { imageTopPositionAngleAt } from '../../astrometry/wcs/orientation'
+import { imageTopPositionAngleAt, positionAngleError } from '../../astrometry/wcs/orientation'
 import { angularDistance, equatorialToJ2000 } from '../../astronomy/coordinates/coordinate'
 import { timeUnix } from '../../astronomy/time/time'
-import { PI, TAU } from '../../core/constants'
 import type { MountCommander, MountCommandOptions } from '../../devices/commanders/mount'
 import { reachableRotatorAngle, type RotatorCommander, type RotatorCommandOptions } from '../../devices/commanders/rotator'
 import type { Camera, Mount, Rotator } from '../../devices/indi/device'
@@ -273,16 +272,6 @@ const RESPONSE_ABSOLUTE_TOLERANCE = 0.5
 
 // Smallest rotation, in degrees, a response check judges; a smaller one cannot tell the sense from the noise.
 const RESPONSE_MINIMUM_ROTATION = 1e-3
-
-// Returns the requested minus the measured position angle, both in radians, wrapped to (−π/2, π/2] when θ and θ + π are
-// the same framing (halfTurn), else to (−π, π].
-export function positionAngleError(requested: Angle, measured: Angle, halfTurn: boolean): Angle {
-	const period = halfTurn ? PI : TAU
-	let error = (requested - measured) % period
-	if (error > period / 2) error -= period
-	else if (error <= -period / 2) error += period
-	return error
-}
 
 // Centers `mount` on `target` inside an operation `centering` of `scope`, which leases nothing itself: the capturer
 // and the commanders lease camera, mount and rotator per command. Each iteration captures the auxiliary frame of its

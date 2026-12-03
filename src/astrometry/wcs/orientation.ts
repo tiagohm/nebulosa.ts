@@ -1,3 +1,4 @@
+import { PI, TAU } from '../../core/constants'
 import type { FitsHeader } from '../../io/formats/fits/fits'
 import { sphericalSeparation } from '../../math/numerical/geometry'
 import { type Angle, normalizeAngle } from '../../math/units/angle'
@@ -5,9 +6,9 @@ import type { PlateSolution } from '../solvers/platesolver'
 import { tanProject, tanUnproject } from './fits.wcs'
 
 // Orientation of a solved image on the sky through the TAN/TAN-SIP transforms of fits.wcs: the position angle of the
-// image top at a pixel. Pixels are FITS pixels, 1-based with integer centres ((1, 1) is the centre of the first pixel),
-// +X along a row and +Y along the rows as stored; the image top is the direction of decreasing row (−Y), the frame drawn
-// without a vertical flip. Directions are found by projecting points along the great circles that leave a sky position
+// image top at a pixel, and the wrapped difference of two such angles. Pixels are FITS pixels, 1-based with integer
+// centres ((1, 1) is the centre of the first pixel), +X along a row and +Y along the rows as stored; the image top is the
+// direction of decreasing row (−Y), the frame drawn without a vertical flip. Directions are found by projecting points along the great circles that leave a sky position
 // towards north and towards east, so they follow the rotation, parity, and distortion of the solution at that pixel.
 // Sky positions are in the frame of the WCS (ICRS for a PlateSolution). Angles are radians. Pure: no I/O, no mutation,
 // a few small allocations per call.
@@ -67,6 +68,16 @@ export function imageTopPositionAngleAt(solution: PlateSolution, rightAscension:
 	}
 
 	return imageTopPositionAngle(solution, (widthInPixels + 1) / 2, (heightInPixels + 1) / 2)
+}
+
+// Returns the requested minus the measured position angle, both in radians, wrapped to (−π/2, π/2] when θ and θ + π are
+// the same framing (halfTurn: a rectangle's footprint), else to (−π, π].
+export function positionAngleError(requested: Angle, measured: Angle, halfTurn: boolean): Angle {
+	const period = halfTurn ? PI : TAU
+	let error = (requested - measured) % period
+	if (error > period / 2) error -= period
+	else if (error <= -period / 2) error += period
+	return error
 }
 
 // Returns the angle one pixel spans at a FITS pixel (x, y) whose sky position [right ascension, declination] (radians)
