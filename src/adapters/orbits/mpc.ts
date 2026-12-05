@@ -1793,6 +1793,42 @@ export function unpackMPCDesignation(value: string): string {
 	throw new RangeError(`packed designation "${value}" cannot be unpacked`)
 }
 
+// Half-month letters of a provisional designation, in order from the first half of January (A) to the second half of
+// December (Y); I is not used.
+const HALF_MONTH_LETTERS = 'ABCDEFGHJKLMNOPQRSTUVWXY'
+
+// First year of the provisional designations whose first letter after the year is the half-month of the discovery.
+const FIRST_HALF_MONTH_YEAR = 1925
+
+// Half-month in which a provisional designation was assigned.
+export interface ProvisionalDesignationPeriod {
+	// Calendar year.
+	readonly year: number
+	// Month, 1 to 12.
+	readonly month: number
+	// First day of the half-month: 1 or 16.
+	readonly firstDay: number
+	// Last day of the half-month: 15, or the last day of the month.
+	readonly lastDay: number
+}
+
+const PROVISIONAL_DESIGNATION_REGEX = /^(?:[PCDXAI]\/)?(\d{4}) ([A-HJ-Y])(?:[A-HJ-Z]\d*|\d+)(?:-[A-Z])?$/
+
+// Half-month of discovery of an unpacked provisional designation of a minor planet ("2026 XK1") or a comet ("2026 W1",
+// "C/2026 W1", "P/2019 LD2"), read from the letter after the year, which the MPC assigns by half-month (A for January 1 to
+// 15, B for January 16 to 31, through Y for December 16 to 31). Undefined for a numbered, survey, or pre-1925
+// designation, and for anything else; the dates are UT calendar days.
+export function provisionalDesignationPeriod(designation: string): ProvisionalDesignationPeriod | undefined {
+	const match = PROVISIONAL_DESIGNATION_REGEX.exec(designation.trim())
+	if (!match) return undefined
+	const year = +match[1]
+	if (year < FIRST_HALF_MONTH_YEAR) return undefined
+	const index = HALF_MONTH_LETTERS.indexOf(match[2])
+	const month = Math.floor(index / 2) + 1
+	const second = index % 2 === 1
+	return { year, month, firstDay: second ? 16 : 1, lastDay: second ? new Date(Date.UTC(year, month, 0)).getUTCDate() : 15 }
+}
+
 // Unpacks the seven-character provisional tail used after the `S` natural-satellite prefix.
 function unpackMPCNaturalSatellite(value: string) {
 	const unpacked = unpackMPCDesignation(value)

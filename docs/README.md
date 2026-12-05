@@ -14228,6 +14228,45 @@ if ('list' in result) console.log(result.list.map((item) => item.pdes))
 else if ('message' in result) console.log(result.message)
 ```
 
+### JPL Small-Body Observability
+
+Which asteroids and comets an observer can see on a night depends on the site, the darkness, the elevation the object reaches, and its predicted brightness, so answering it for the whole population means propagating more than a million orbits. JPL's SB Observability API does this on the server from the current orbits of its Small-Body Database: for one site and the night that contains an instant (sunset to sunrise), it lists the bodies above an elevation limit while dark for a minimum time and brighter than a V magnitude limit, filtered by the [SBDB filter](#jpl-small-body-query) and sorted by a chosen column. Rise and set are the crossings of that elevation limit, not of the horizon; a time marked as not dark falls in twilight or day. Comet magnitudes are total (coma) or nuclear, and the RA and Dec are apparent at an instant the service does not state, so they are a rough place, not a pointing target.
+
+`observabilityUrl` builds the request, always sending the optical night, decimal coordinates, the elevation and magnitude limits, the order, and the row limit, because the service has no paging and an unbounded query reaches megabytes; `parseObservability` reads the table by the titles of its columns into rows in radians and AU, with each time as a UT time of day the caller places on the night. The instant must carry a time: a date alone is read as 00:00 UT, which falls in another night for much of the world.
+
+```ts
+import { observabilityUrl, parseObservability } from 'nebulosa/src/adapters/orbits/sbd'
+import { deg } from 'nebulosa/src/math/units/angle'
+import { kilometer } from 'nebulosa/src/math/units/distance'
+
+// Comets brighter than V 16 at least 30° high from Mauna Kea, around the middle of the night of 2026-12-05 (UT), brightest first.
+const url = observabilityUrl({ latitude: deg(19.82), longitude: deg(-155.47), elevation: kilometer(4.2), time: '2026-12-06_10:00:00', elevationMin: deg(30), vmagMax: 16, sort: 'vmag', maxOutput: 100, filter: { kind: 'c' } })
+
+// Parses the table: matches beyond the rows kept, and per row the window above the limit and the predicted magnitude.
+const night = parseObservability(await (await fetch(url)).json())
+for (const row of night.rows) console.log(row.fullName, row.rise?.minutesOfDayUt, row.set?.minutesOfDayUt, row.magnitude, row.magnitudeKind) // UT minutes of day, mag, total or nuclear
+```
+
+### JPL Small-Body Query
+
+The SBDB Query API selects small bodies by their orbital and physical fields, such as the orbit class, the near-Earth flag, the absolute magnitude, or the first observation used in the orbit, and returns chosen fields of each, sorted and paged, with the count of every match. Its SBDB filter is shared with the [Small-Body Observability](#jpl-small-body-observability) API: the kind, numbered state, group, and orbit classes, and custom constraints joined by AND and OR, at most 2048 characters long. The first observation is the earliest one used in the orbit, which precoveries move back, not the discovery date; the solution date is the time of the orbit fit, in Pacific local time, and is absent for an orbit from the MPC. Constraints on the first observation, the solution date, and the primary designation are accepted by SBDB without being in its documentation, and it refuses an equality on a designation with a space, so a designation is matched by an anchored regular expression.
+
+`smallBodyFilterParams` writes the filter parameters, refusing a value with a character the filter does not allow or a constraint text over the limit; `smallBodyConstraintText` gives that text so a caller can split long lists, and `designationConstraint` matches one primary designation exactly. `smallBodyQueryUrl` builds a query and `parseSmallBodyQuery` reads its rows by field name, as published.
+
+```ts
+import { designationConstraint, parseSmallBodyQuery, smallBodyConstraintText, smallBodyFilterParams, smallBodyQueryUrl } from 'nebulosa/src/adapters/orbits/sbd'
+
+// The near-Earth asteroids first observed since 2026-11-05, newest first, with their orbit quality.
+const recent = { kind: 'a', group: 'neo', constraints: { AND: [{ field: 'first_obs', op: 'GE', value: '2026-11-05' }] } } as const
+const url = smallBodyQueryUrl({ fields: ['spkid', 'pdes', 'first_obs', 'data_arc', 'condition_code'], sort: ['-first_obs'], limit: 20, filter: recent })
+const { count, rows } = parseSmallBodyQuery(await (await fetch(url)).json())
+console.log(count, rows[0]?.pdes, rows[0]?.condition_code) // matches, designation, 0 (best) to 9
+
+// Exact designations, spaces included; the constraint text is measured before it is sent.
+const two = { OR: [designationConstraint('2026 XK1'), designationConstraint('1P')] }
+console.log(smallBodyConstraintText(two).length, smallBodyFilterParams({ constraints: two }).get('sb-cdata'))
+```
+
 ### Minor Planet Center API
 
 The Minor Planet Center, under the IAU, is the clearing house for the observations and orbits of minor planets, comets and outer irregular satellites. It assigns the designations, keeps the list of observatory codes, archives every reported observation, publishes the orbit solutions and the lists of objects by dynamical category, and runs the NEO Confirmation Page (NEOCP) for new near-Earth candidates, identified by the temporary designation of their tracklet until they are confirmed. Its API answers these as JSON.
@@ -14329,13 +14368,16 @@ const all = await observatories()
 
 The MPC1992 format is the historical fixed-width record of the Minor Planet Center: one line of 80 columns per observation (the "obs80" format), still found in the MPC archive and in many tools. A line holds the packed designation, the discovery mark and notes, the observing mode, the date with a fractional day, the right ascension in sexagesimal hours and the declination in sexagesimal degrees, the magnitude and band, the reference and the station code. Satellite, roving and radar observations add a second line with the observer position or the radar fields. The columns bound the precision (the day fraction has six decimals, about 0.09 s; the declination 0.01″) and leave no room for uncertainties, which is why the [ADES Codec](#ades-codec) replaces it.
 
-Designations are packed into a few characters: `433` is `00433`, `2024 YR4` is `K24Y04R`, and `C/1995 O1` is `CJ95O010`. The codec packs and unpacks designations and reads and writes the 80-column records as the same `MPCObservation` union as ADES, so records can move between the formats; values the format cannot hold, such as uncertainties and catalogs, are not written. The second line of a roving observer stores an east longitude from 0 to 360°, so a west longitude comes back as its east equivalent.
+Designations are packed into a few characters: `433` is `00433`, `2024 YR4` is `K24Y04R`, and `C/1995 O1` is `CJ95O010`. Since 1925, the letter after the year of a provisional designation is the half-month of the discovery, A for January 1 to 15 through Y for December 16 to 31. The codec packs and unpacks designations and reads and writes the 80-column records as the same `MPCObservation` union as ADES, so records can move between the formats; values the format cannot hold, such as uncertainties and catalogs, are not written. The second line of a roving observer stores an east longitude from 0 to 360°, so a west longitude comes back as its east equivalent.
 
 ```ts
-import { packMPCDesignation, parseADESObservation, parseMPC80, parseMPC80Lines, unpackMPCDesignation, writeMPC80, writeMPC80Lines } from 'nebulosa/src/adapters/orbits/mpc'
+import { packMPCDesignation, parseADESObservation, parseMPC80, parseMPC80Lines, provisionalDesignationPeriod, unpackMPCDesignation, writeMPC80, writeMPC80Lines } from 'nebulosa/src/adapters/orbits/mpc'
 
 // Packed and readable designations.
 console.log(packMPCDesignation('2024 YR4'), unpackMPCDesignation('K24Y04R')) // K24Y04R 2024 YR4
+
+// The half-month a provisional designation was assigned in.
+console.log(provisionalDesignationPeriod('2024 YR4')) // { year: 2024, month: 12, firstDay: 16, lastDay: 31 }
 
 // An optical record (here from ADES input) written as one 80-column line.
 const eros = parseADESObservation({ obsType: 'optical', permID: '433', obsTime: '2024-03-05T10:20:30.250Z', ra: 123.456789, dec: -12.345678, mag: 17.4, band: 'V', stn: '568', disc: '*', ref: 'MPEC1' })

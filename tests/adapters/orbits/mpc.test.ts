@@ -27,6 +27,7 @@ import {
 	parseObservatoryCode,
 	parseObservatoryCodes,
 	primaryDesignation,
+	provisionalDesignationPeriod,
 	queryObservations,
 	unpackMPCDesignation,
 	writeADESPSV,
@@ -391,6 +392,24 @@ permID |trkSub |mode|stn |obsTime                |ra         |dec        |rmsRA|
 		const observation = { ...block.observations[0], time: timeYMDHMS(2000, 1, 1, 23, 59, 59.9996, Timescale.UTC) }
 		const written = writeADESPSV({ ...document, blocks: [{ ...block, observations: [observation] }] })
 		expect(written).toContain('2000-01-02T00:00:00.000Z')
+	})
+})
+
+describe('provisional designation period', () => {
+	test('reads the half-month of discovery of minor planets and comets', () => {
+		expect(provisionalDesignationPeriod('2026 XK1')).toEqual({ year: 2026, month: 12, firstDay: 1, lastDay: 15 })
+		expect(provisionalDesignationPeriod('1995 XA')).toEqual({ year: 1995, month: 12, firstDay: 1, lastDay: 15 })
+		expect(provisionalDesignationPeriod('2024 YR4')).toEqual({ year: 2024, month: 12, firstDay: 16, lastDay: 31 })
+		expect(provisionalDesignationPeriod('2024 DA')).toEqual({ year: 2024, month: 2, firstDay: 16, lastDay: 29 })
+		expect(provisionalDesignationPeriod('2023 DA')).toEqual({ year: 2023, month: 2, firstDay: 16, lastDay: 28 })
+		expect(provisionalDesignationPeriod('2026 W1')).toEqual({ year: 2026, month: 11, firstDay: 16, lastDay: 30 })
+		expect(provisionalDesignationPeriod('C/2026 A2')).toEqual({ year: 2026, month: 1, firstDay: 1, lastDay: 15 })
+		expect(provisionalDesignationPeriod('P/2019 LD2')).toEqual({ year: 2019, month: 6, firstDay: 1, lastDay: 15 })
+		expect(provisionalDesignationPeriod(' 2026 HJ12 ')).toEqual({ year: 2026, month: 4, firstDay: 16, lastDay: 30 })
+	})
+
+	test('says nothing of numbered, survey, old, or other designations', () => {
+		for (const designation of ['433', '1P', '2040 P-L', '3138 T-1', 'A801 AA', '1924 AA', '2026 IA1', '2026 Z1', 'Ceres']) expect(provisionalDesignationPeriod(designation)).toBeUndefined()
 	})
 })
 
