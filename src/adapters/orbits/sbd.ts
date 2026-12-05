@@ -5,11 +5,13 @@ import { type Angle, type FormatAngleOptions, formatAngle, toDeg } from '../../m
 import { type Distance, toKilometer } from '../../math/units/distance'
 
 // Thin client for the JPL Solar System Dynamics small-body web services: the SBDB lookup (search),
-// the sb_ident field-of-view identification, and the close-approach data (CAD) endpoint. The
+// the sb_ident field-of-view identification, the close-approach data (CAD) endpoint, the SB Observability API (the bodies
+// observable from a site during one night), and the SBDB Query API with the SBDB filter they share. The
 // interfaces mirror the JSON response shapes; the functions build the request URLs (converting angles
 // to degrees, distances to km, and formatting the FOV/epoch) and return the parsed JSON. A caller that
-// owns its transport pairs closeApproachesUrl with parseCloseApproaches, which reads the CAD table by
-// column name and rejects a payload it cannot trust.
+// owns its transport pairs closeApproachesUrl with parseCloseApproaches, observabilityUrl with parseObservability, and
+// smallBodyQueryUrl with parseSmallBodyQuery, which read their tables by column name or title and reject a payload they
+// cannot trust.
 
 // Base URL of all JPL SSD/CNEOS API endpoints.
 export const SBD_BASE_URL = 'https://ssd-api.jpl.nasa.gov/'
@@ -539,4 +541,470 @@ export async function closeApproaches(dateMin?: Temporal | 'now', dateMax: Tempo
 	const response = await fetch(uri)
 	const data = (await response.json()) as SmallBodyCloseApproachResponse
 	return { ...data, fields: data.fields ?? [], data: data.data ?? [] }
+}
+
+// https://ssd-api.jpl.nasa.gov/doc/sbdb_filter.html
+
+// Query path of the SB Observability API, which lists the small bodies observable from a site during one night.
+export const OBSERVABILITY_PATH = 'sbwobs.api'
+
+// Query path of the SBDB Query API, which lists the small bodies matching a filter with chosen fields.
+export const SMALL_BODY_QUERY_PATH = 'sbdb_query.api'
+
+// Longest `sb-cdata` the SBDB filter accepts, in characters, as documented.
+export const SMALL_BODY_CDATA_LIMIT = 2048
+
+// Characters the SBDB filter documents for the value of a constraint on a string field.
+const STRING_VALUE = /^[A-Za-z0-9 .\-/:()'`]*$/
+
+// Characters the SBDB filter documents for the value of a constraint on a number field.
+const NUMBER_VALUE = /^[0-9.+\-eE]*$/
+
+// Characters the SBDB filter documents for a regular expression (RE).
+const REGEX_VALUE = /^[A-Za-z0-9 .\-+/:()^$\\*?[\]'`<>]*$/
+
+// Characters a designation may have to be matched by designationConstraint.
+const DESIGNATION_CHARACTERS = /^[A-Za-z0-9 /\-.()']+$/
+
+// SBDB orbit classes, as the filter names them (case-sensitive): asteroids by increasing semi-major axis (IEO Atira, ATE
+// Aten, APO Apollo, AMO Amor, MCA Mars-crosser, IMB inner main belt, MBA main belt, OMB outer main belt, TJN Jupiter
+// Trojan, AST other asteroid), CEN Centaur, TNO trans-Neptunian, PAA and HYA parabolic and hyperbolic "asteroids", then
+// comets (ETc Encke-type, JFc Jupiter-family, JFC classical Jupiter-family, CTc Chiron-type, HTC Halley-type, PAR
+// parabolic, HYP hyperbolic, COM other comet).
+export type SmallBodyOrbitClass = 'IEO' | 'ATE' | 'APO' | 'AMO' | 'MCA' | 'IMB' | 'MBA' | 'OMB' | 'TJN' | 'AST' | 'CEN' | 'TNO' | 'PAA' | 'HYA' | 'ETc' | 'JFc' | 'JFC' | 'CTc' | 'HTC' | 'PAR' | 'HYP' | 'COM'
+
+// Every SBDB orbit class, in the order of the filter documentation.
+export const SMALL_BODY_ORBIT_CLASSES: readonly SmallBodyOrbitClass[] = ['IEO', 'ATE', 'APO', 'AMO', 'MCA', 'IMB', 'MBA', 'OMB', 'TJN', 'AST', 'CEN', 'TNO', 'PAA', 'HYA', 'ETc', 'JFc', 'JFC', 'CTc', 'HTC', 'PAR', 'HYP', 'COM']
+
+// Operator of a constraint: equal, not equal, less, greater, less or equal, greater or equal, inclusive range (RG, with
+// value2), regular expression (RE), defined (DF), and not defined (ND).
+export type SmallBodyConstraintOperator = 'EQ' | 'NE' | 'LT' | 'GT' | 'LE' | 'GE' | 'RG' | 'RE' | 'DF' | 'ND'
+
+// One constraint of an SBDB field, serialized as "field|op[|value[|value2]]". A number is a number field; a string is a
+// string field, or a regular expression with RE.
+export interface SmallBodyConstraint {
+	// SBDB field name, case-sensitive, such as H, e, or first_obs; first_obs, soln_date, and pdes are accepted by SBDB but not
+	// listed in the filter documentation.
+	readonly field: string
+	readonly op: SmallBodyConstraintOperator
+	// Value; absent for DF and ND.
+	readonly value?: string | number
+	// Upper value of RG.
+	readonly value2?: string | number
+}
+
+// Constraints joined by one logical operator; a group may nest other groups.
+export type SmallBodyConstraintGroup = { readonly AND: readonly (SmallBodyConstraint | SmallBodyConstraintGroup)[] } | { readonly OR: readonly (SmallBodyConstraint | SmallBodyConstraintGroup)[] }
+
+// The SBDB filter shared by the SBDB Query and SB Observability APIs. An absent field does not narrow the result.
+export interface SmallBodyFilter {
+	// Only asteroids (a) or comets (c).
+	readonly kind?: 'a' | 'c'
+	// Only numbered (n) or unnumbered (u) bodies.
+	readonly numbered?: 'n' | 'u'
+	// Only near-Earth objects or potentially hazardous asteroids.
+	readonly group?: 'neo' | 'pha'
+	// Only these orbit classes; none narrows nothing.
+	readonly classes?: readonly SmallBodyOrbitClass[]
+	// Leaves out comet fragments.
+	readonly excludeFragments?: boolean
+	// Constraints of the fields.
+	readonly constraints?: SmallBodyConstraintGroup
+}
+
+// Whether a node of a constraint group is a group.
+function isConstraintGroup(node: SmallBodyConstraint | SmallBodyConstraintGroup): node is SmallBodyConstraintGroup {
+	return 'AND' in node || 'OR' in node
+}
+
+// Writes the value of a constraint, rejecting with RangeError a character the SBDB filter documents as not allowed, which
+// it would refuse or read as another constraint.
+function constraintValue(value: string | number, regex: boolean) {
+	const text = `${value}`
+	const allowed = regex ? REGEX_VALUE : typeof value === 'number' ? NUMBER_VALUE : STRING_VALUE
+	if (!allowed.test(text)) throw new RangeError(`the SBDB filter does not allow the characters of ${text}`)
+	return text
+}
+
+// Writes a constraint as SBDB reads it.
+function constraintText({ field, op, value, value2 }: SmallBodyConstraint) {
+	const parts = [field, op]
+	if (value !== undefined) parts.push(constraintValue(value, op === 'RE'))
+	if (value2 !== undefined) parts.push(constraintValue(value2, false))
+	return parts.join('|')
+}
+
+// Writes a constraint group as JSON plain objects, for JSON.stringify.
+function constraintJson(group: SmallBodyConstraintGroup): unknown {
+	const [operator, nodes] = 'AND' in group ? ['AND', group.AND] : ['OR', group.OR]
+	return { [operator]: nodes.map((node) => (isConstraintGroup(node) ? constraintJson(node) : constraintText(node))) }
+}
+
+// The `sb-cdata` text of a constraint group, so a caller can measure it against SMALL_BODY_CDATA_LIMIT. Rejects with
+// RangeError a value with a character the SBDB filter does not allow.
+export function smallBodyConstraintText(group: SmallBodyConstraintGroup) {
+	return JSON.stringify(constraintJson(group))
+}
+
+// Writes the `sb-*` parameters of a filter into `params` (a new one when absent) and returns it. Rejects with RangeError a
+// constraint value with a character the SBDB filter does not allow, and an `sb-cdata` longer than SMALL_BODY_CDATA_LIMIT,
+// which SBDB would refuse.
+export function smallBodyFilterParams(filter: SmallBodyFilter, params: URLSearchParams = new URLSearchParams()) {
+	if (filter.kind) params.set('sb-kind', filter.kind)
+	if (filter.numbered) params.set('sb-ns', filter.numbered)
+	if (filter.group) params.set('sb-group', filter.group)
+	if (filter.classes?.length) params.set('sb-class', filter.classes.join(','))
+	if (filter.excludeFragments) params.set('sb-xfrag', 'true')
+
+	if (filter.constraints) {
+		const text = smallBodyConstraintText(filter.constraints)
+		if (text.length > SMALL_BODY_CDATA_LIMIT) throw new RangeError(`sb-cdata has ${text.length} characters, more than the ${SMALL_BODY_CDATA_LIMIT} SBDB accepts`)
+		params.set('sb-cdata', text)
+	}
+
+	return params
+}
+
+// Constraint matching one primary designation (pdes) exactly, as an anchored regular expression, since SBDB refuses with
+// EQ any designation with a space, contrary to its documentation. The point and the parentheses are escaped. Rejects with
+// RangeError a designation with a character outside letters, digits, space, /, -, ., (, ), and ', which could change the
+// expression.
+export function designationConstraint(pdes: string): SmallBodyConstraint {
+	if (!DESIGNATION_CHARACTERS.test(pdes)) throw new RangeError(`${pdes} is not a designation SBDB can match`)
+	return { field: 'pdes', op: 'RE', value: `^${pdes.replaceAll(/[.()]/g, '\\$&')}$` }
+}
+
+// https://ssd-api.jpl.nasa.gov/doc/sbwobs.html
+
+// Column the SB Observability API sorts by before taking the first `maxoutput` rows: name, rise, transit (trans), set,
+// longest observable time (maxt), right ascension, declination, V magnitude, heliocentric and topocentric range, solar
+// elongation (oes), Moon angle (oem), or galactic latitude.
+export type ObservabilitySortField = 'name' | 'rise' | 'trans' | 'set' | 'maxt' | 'ra' | 'dec' | 'vmag' | 'helio' | 'topo' | 'oes' | 'oem' | 'glat'
+
+// Query of the small bodies observable from a site during one night. `vmagMax` and `maxOutput` are required, because a
+// query without them can answer tens of thousands of rows (about 9 MB at V 20).
+export interface SmallBodyObservabilityQuery {
+	// Geodetic latitude of the site in radians, north positive.
+	readonly latitude: Angle
+	// Geodetic longitude of the site in radians, east positive.
+	readonly longitude: Angle
+	// Height of the site above the ellipsoid.
+	readonly elevation: Distance
+	// Instant of the night, YYYY-MM-DD_hh:mm:ss in UT: the night is the one containing it, from the sunset before to the
+	// sunrise after. A date alone is read as 00:00 UT, which may fall in another night of the site.
+	readonly time: string
+	// Lowest elevation in radians; rise and set are its crossings, not the horizon's.
+	readonly elevationMin: Angle
+	// Shortest time above `elevationMin` while dark, in minutes.
+	readonly minutesMin?: number
+	// Brightest V magnitude.
+	readonly vmagMin?: number
+	// Faintest V magnitude.
+	readonly vmagMax: number
+	// Leaves out bodies without a predicted magnitude.
+	readonly magnitudeRequired?: boolean
+	// Smallest and largest solar elongation, radians.
+	readonly elongationMin?: Angle
+	readonly elongationMax?: Angle
+	// Smallest absolute galactic latitude, radians.
+	readonly galacticLatitudeMin?: Angle
+	// Largest heliocentric and topocentric range.
+	readonly heliocentricMax?: Distance
+	readonly topocentricMax?: Distance
+	// Column of the order before the rows are cut at `maxOutput`.
+	readonly sort: ObservabilitySortField
+	// Descending order.
+	readonly descending?: boolean
+	// Rows returned, at most: the first of the order. The API has no offset.
+	readonly maxOutput: number
+	// SBDB filter of the bodies.
+	readonly filter?: SmallBodyFilter
+}
+
+// Time of an event of a night, as the SB Observability API publishes it.
+export interface ObservabilityClock {
+	// UT time of day in minutes, [0, 1440); the date is the one of the night that places it inside it.
+	readonly minutesOfDayUt: number
+	// Whether the Sun is down: false for an event during twilight or day.
+	readonly dark: boolean
+}
+
+// Kind of a predicted magnitude: V of an asteroid (H-G law), or a comet's total (coma) or nuclear magnitude.
+export type ObservabilityMagnitudeKind = 'V' | 'total' | 'nuclear'
+
+// One small body observable during the night. Rise and set are the crossings of the elevation limit of the query.
+export interface SmallBodyObservabilityRow {
+	// Primary designation, such as 4, 1P, or 2026 W1 (without the prefix of a comet); the SBDB pdes.
+	readonly designation: string
+	// Full name, without the alignment spaces of the source.
+	readonly fullName: string
+	// Rise above the elevation limit; absent when the body is already above it when darkness starts (…).
+	readonly rise?: ObservabilityClock
+	// Transit.
+	readonly transit?: ObservabilityClock
+	// Set below the elevation limit; absent when the body never sets while dark (…).
+	readonly set?: ObservabilityClock
+	// Whether the rise or the set was published as … (never sets while dark).
+	readonly neverSetsWhileDark: boolean
+	// Longest time above the elevation limit while dark, in minutes.
+	readonly maxObservableMinutes: number
+	// Apparent right ascension and declination, radians, at an instant the API does not state; absent when the API wrote them
+	// in another format. A rough place, never for pointing.
+	readonly rightAscension?: Angle
+	readonly declination?: Angle
+	// Predicted magnitude; absent when unknown.
+	readonly magnitude?: number
+	readonly magnitudeKind: ObservabilityMagnitudeKind
+	// Heliocentric and topocentric range.
+	readonly heliocentricDistance: Distance
+	readonly topocentricDistance: Distance
+	// Object-observer-Sun angle (solar elongation), radians.
+	readonly elongation: Angle
+	// Object-observer-Moon angle, radians.
+	readonly moonAngle: Angle
+	// Galactic latitude, radians.
+	readonly galacticLatitude: Angle
+}
+
+// One answer of the SB Observability API.
+export interface SmallBodyObservabilityPage {
+	readonly signature: Signature
+	// Bodies matching the query, beyond the rows returned.
+	readonly total: number
+	// Rows returned.
+	readonly shown: number
+	readonly rows: readonly SmallBodyObservabilityRow[]
+}
+
+// Key of each column of a row, by the title the API publishes for it.
+const OBSERVABILITY_COLUMNS = {
+	Designation: 'designation',
+	'Full name': 'fullName',
+	'Rise time': 'rise',
+	'Transit time': 'transit',
+	'Set time': 'set',
+	'Max. time observable': 'maxTime',
+	'R.A.': 'ra',
+	'Dec.': 'dec',
+	Vmag: 'vmag',
+	'Helio. range (au)': 'helio',
+	'Topo.range (au)': 'topo',
+	'Object-Observer-Sun (deg)': 'elongation',
+	'Object-Observer-Moon (deg)': 'moon',
+	'Galactic latitude (deg)': 'glat',
+} as const
+
+// Key of a column of an observability row.
+type ObservabilityColumn = (typeof OBSERVABILITY_COLUMNS)[keyof typeof OBSERVABILITY_COLUMNS]
+
+// Wire-level answer of the SB Observability API: every value of a row is text.
+interface SmallBodyObservabilityResponse {
+	readonly signature: Signature
+	readonly fields?: readonly string[]
+	readonly data?: readonly (readonly string[])[]
+	readonly total_objects?: string | number
+	readonly shown_objects?: string | number
+}
+
+// Writes an angle in radians as decimal degrees with at most 6 decimals (0.004″), without the noise of the conversion.
+function degreesParam(angle: Angle) {
+	return `${+toDeg(angle).toFixed(6)}`
+}
+
+// Builds the URL of a query of the SB Observability API. Every parameter whose default would change the result is sent:
+// the optical night, decimal coordinates, the elevation limit, the faintest magnitude, the order, and the row limit.
+// `baseUrl` is the base URL of the SSD APIs, ending with a slash; SBD_BASE_URL by default. Rejects with RangeError what
+// smallBodyFilterParams rejects.
+export function observabilityUrl(query: SmallBodyObservabilityQuery, baseUrl: string = SBD_BASE_URL) {
+	const params = new URLSearchParams({
+		lat: degreesParam(query.latitude),
+		lon: degreesParam(query.longitude),
+		alt: `${+toKilometer(query.elevation).toFixed(4)}`,
+		'obs-time': query.time,
+		optical: 'true',
+		'fmt-ra-dec': 'false',
+		'elev-min': degreesParam(query.elevationMin),
+		'vmag-max': `${query.vmagMax}`,
+		maxoutput: `${query.maxOutput}`,
+		'output-sort': query.sort,
+	})
+
+	if (query.descending) params.set('output-sort-r', 'true')
+	if (query.minutesMin !== undefined) params.set('time-min', `${query.minutesMin}`)
+	if (query.vmagMin !== undefined) params.set('vmag-min', `${query.vmagMin}`)
+	if (query.magnitudeRequired) params.set('mag-required', 'true')
+	if (query.elongationMin !== undefined) params.set('elong-min', degreesParam(query.elongationMin))
+	if (query.elongationMax !== undefined) params.set('elong-max', degreesParam(query.elongationMax))
+	if (query.galacticLatitudeMin !== undefined) params.set('glat-min', degreesParam(query.galacticLatitudeMin))
+	if (query.heliocentricMax !== undefined) params.set('helio-max', `${query.heliocentricMax}`)
+	if (query.topocentricMax !== undefined) params.set('dist-max', `${query.topocentricMax}`)
+	if (query.filter) smallBodyFilterParams(query.filter, params)
+
+	return `${baseUrl}${OBSERVABILITY_PATH}?${params}`
+}
+
+// Reads an event time "hh:mm", with a trailing * when not dark; undefined for … (no crossing while dark). Rejects with
+// SmallBodyResponseError any other text.
+function observabilityClock(text: string, version: string): ObservabilityClock | undefined {
+	const value = text.trim()
+	if (value === '…' || value === '...') return undefined
+	const match = /^(\d{1,2}):(\d{2})(\*?)$/.exec(value)
+	if (!match) throw new SmallBodyResponseError('malformed', `${value} is not a time of the night`, version)
+	return { minutesOfDayUt: +match[1] * 60 + +match[2], dark: match[3] === '' }
+}
+
+// Reads a published number, rejecting with SmallBodyResponseError one that is absent or not finite.
+function requiredNumber(text: string | undefined, version: string) {
+	const value = publishedNumber(text?.trim())
+	if (value === undefined) throw new SmallBodyResponseError('malformed', `${text} is not a number`, version)
+	return value
+}
+
+// Reads a predicted magnitude: a number, with a trailing T (total) or N (nuclear) for a comet; absent when not a number.
+function observabilityMagnitude(text: string): { magnitude?: number; magnitudeKind: ObservabilityMagnitudeKind } {
+	const value = text.trim()
+	const suffix = value.at(-1)
+	const magnitudeKind = suffix === 'T' ? 'total' : suffix === 'N' ? 'nuclear' : 'V'
+	return { magnitude: publishedNumber(magnitudeKind === 'V' ? value : value.slice(0, -1)), magnitudeKind }
+}
+
+// Reads the JSON of the SB Observability API, by the published title of each column. The night block (obs_night) is not
+// read: it is documented but has been absent from some answers. Rejects with SmallBodyResponseError a format of another
+// major version, a missing column, a row of the wrong length, and a value that is not what its column holds.
+export function parseObservability(payload: Partial<SmallBodyObservabilityResponse>): SmallBodyObservabilityPage {
+	assertSupportedSignature(payload.signature)
+
+	const signature = payload.signature!
+	const { version } = signature
+	const data = payload.data ?? []
+	const total = Number(payload.total_objects ?? data.length)
+	const shown = Number(payload.shown_objects ?? data.length)
+	if (!Number.isFinite(total) || !Number.isFinite(shown)) throw new SmallBodyResponseError('malformed', 'the response has no count of objects', version)
+	if (data.length === 0) return { signature, total, shown, rows: [] }
+
+	const fields = payload.fields ?? []
+	const columns = new Map<ObservabilityColumn, number>()
+
+	for (const [title, key] of Object.entries(OBSERVABILITY_COLUMNS)) {
+		const index = fields.indexOf(title)
+		if (index < 0) throw new SmallBodyResponseError('malformed', `the response has no ${title} column`, version)
+		columns.set(key, index)
+	}
+
+	const rows = data.map((row): SmallBodyObservabilityRow => {
+		if (row.length !== fields.length) throw new SmallBodyResponseError('malformed', 'a row does not match the columns of the response', version)
+
+		const cell = (key: ObservabilityColumn) => row[columns.get(key)!]
+		const angle = (key: ObservabilityColumn) => requiredNumber(cell(key), version) * DEG2RAD
+		const place = (key: ObservabilityColumn) => {
+			const value = publishedNumber(cell(key).trim())
+			return value === undefined ? undefined : value * DEG2RAD
+		}
+
+		const rise = observabilityClock(cell('rise'), version)
+		const set = observabilityClock(cell('set'), version)
+		const [hours, minutes] = cell('maxTime').trim().split(':')
+		const maxObservableMinutes = requiredNumber(hours, version) * 60 + requiredNumber(minutes, version)
+		const { magnitude, magnitudeKind } = observabilityMagnitude(cell('vmag'))
+
+		return {
+			designation: cell('designation').trim(),
+			fullName: cell('fullName').trim(),
+			rise,
+			transit: observabilityClock(cell('transit'), version),
+			set,
+			neverSetsWhileDark: rise === undefined || set === undefined,
+			maxObservableMinutes,
+			rightAscension: place('ra'),
+			declination: place('dec'),
+			magnitude,
+			magnitudeKind,
+			heliocentricDistance: requiredNumber(cell('helio'), version),
+			topocentricDistance: requiredNumber(cell('topo'), version),
+			elongation: angle('elongation'),
+			moonAngle: angle('moon'),
+			galacticLatitude: angle('glat'),
+		}
+	})
+
+	return { signature, total, shown, rows }
+}
+
+// https://ssd-api.jpl.nasa.gov/doc/sbdb_query.html
+
+// Output fields of the SBDB Query API read by this module: SPK-ID, primary designation, full name, kind (an, au, cn, cu),
+// comet prefix, orbit class, NEO and PHA flags (Y or N), first and last observation used in the orbit, data arc (days),
+// orbit condition code (0 to 9), orbit solution date, orbit source, observations used, H and G, comet M1, K1, M2, K2,
+// perihelion distance (au), time of perihelion (JD TDB and calendar), eccentricity, semi-major axis (au), inclination
+// (deg), and diameter (km). first_obs may hold ?? for an unknown month or day. soln_date is the Pacific local time of the
+// solution, and null for an orbit from the MPC (source MPC:...).
+export type SmallBodyQueryField = 'spkid' | 'pdes' | 'full_name' | 'kind' | 'prefix' | 'class' | 'neo' | 'pha' | 'first_obs' | 'last_obs' | 'data_arc' | 'condition_code' | 'soln_date' | 'source' | 'n_obs_used' | 'H' | 'G' | 'M1' | 'K1' | 'M2' | 'K2' | 'q' | 'tp' | 'tp_cal' | 'e' | 'a' | 'i' | 'diameter'
+
+// Order of an SBDB query: a field, descending with a leading '-'.
+export type SmallBodyQuerySort = SmallBodyQueryField | `-${SmallBodyQueryField}`
+
+// Query of the SBDB Query API. Without fields, only the count of the matching bodies is answered.
+export interface SmallBodyQuery {
+	// Output fields of each row.
+	readonly fields?: readonly SmallBodyQueryField[]
+	// Order of the rows, at most 3 fields.
+	readonly sort?: readonly SmallBodyQuerySort[]
+	// Rows of the page.
+	readonly limit?: number
+	// Rows skipped before the page; SBDB may change between pages.
+	readonly offset?: number
+	// Numbers at full precision.
+	readonly fullPrecision?: boolean
+	// SBDB filter of the bodies.
+	readonly filter?: SmallBodyFilter
+}
+
+// One row of an SBDB query, by field name, as published: a number, a text, or null when SBDB has no value.
+export type SmallBodyQueryRow = Readonly<Partial<Record<SmallBodyQueryField, string | number | null>>>
+
+// One answer of the SBDB Query API.
+export interface SmallBodyQueryResult {
+	readonly signature: Signature
+	// Bodies matching the filter, beyond the page.
+	readonly count: number
+	readonly rows: readonly SmallBodyQueryRow[]
+}
+
+// Wire-level answer of the SBDB Query API.
+interface SmallBodyQueryResponse {
+	readonly signature: Signature
+	readonly count: number | string
+	readonly fields?: readonly SmallBodyQueryField[]
+	readonly data?: readonly (readonly (string | number | null)[])[]
+}
+
+// Builds the URL of a query of the SBDB Query API. `baseUrl` is the base URL of the SSD APIs, ending with a slash;
+// SBD_BASE_URL by default. Rejects with RangeError what smallBodyFilterParams rejects.
+export function smallBodyQueryUrl(query: SmallBodyQuery, baseUrl: string = SBD_BASE_URL) {
+	const params = new URLSearchParams()
+	if (query.fields?.length) params.set('fields', query.fields.join(','))
+	if (query.sort?.length) params.set('sort', query.sort.join(','))
+	if (query.limit !== undefined) params.set('limit', `${query.limit}`)
+	if (query.offset) params.set('limit-from', `${query.offset}`)
+	if (query.fullPrecision) params.set('full-prec', 'true')
+	if (query.filter) smallBodyFilterParams(query.filter, params)
+	return `${baseUrl}${SMALL_BODY_QUERY_PATH}?${params}`
+}
+
+// Reads the JSON of the SBDB Query API into rows keyed by field name. Rejects with SmallBodyResponseError a format of
+// another major version, a missing count, and a row of the wrong length.
+export function parseSmallBodyQuery(payload: Partial<SmallBodyQueryResponse>): SmallBodyQueryResult {
+	assertSupportedSignature(payload.signature)
+
+	const signature = payload.signature!
+	const count = Number(payload.count)
+	if (!Number.isFinite(count)) throw new SmallBodyResponseError('malformed', 'the response has no count', signature.version)
+
+	const fields = payload.fields ?? []
+	const rows = (payload.data ?? []).map((row) => {
+		if (row.length !== fields.length) throw new SmallBodyResponseError('malformed', 'a row does not match the columns of the response', signature.version)
+		return Object.fromEntries(fields.map((field, index) => [field, row[index]]))
+	})
+
+	return { signature, count, rows }
 }
