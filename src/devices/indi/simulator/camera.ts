@@ -324,8 +324,9 @@ export class CameraSimulator extends DeviceSimulator {
 		const sensor = this.#sensor
 		const readout = this.#readout.snapshot()
 		const accessories = this.#links.accessories()
-		// The filter in the light path moves the best focus, as its thickness and passband do.
-		const optics = opticsWithFocusShift(this.#optics.snapshot(), accessories.focusShift)
+		// The filter in the light path moves the best focus, as its thickness and passband do, and so does the temperature
+		// of the tube, read by the focuser's probe.
+		const optics = opticsWithFocusShift(this.#optics.snapshot(), (accessories.focusShift ?? 0) + this.#optics.thermalShift(accessories.focuserTemperature))
 		const scene = this.#sky.snapshot()
 		const temperature = this.#cooler.temperature
 		const reference = this.#noise.referenceExposure

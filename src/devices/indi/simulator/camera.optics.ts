@@ -9,8 +9,9 @@ import { SIMULATION } from './constants'
 import { applyMultiSwitchValues, applyNumberVectorValues } from './util'
 
 // Optics circuit of the simulated camera: the telescope in front of the sensor, whether the image
-// reaches the sensor mirrored, where it focuses and how the image degrades across the field. Lengths
-// are millimetres, focus positions focuser steps and angles radians.
+// reaches the sensor mirrored, where it focuses, how that focus drifts with the temperature of the snooped
+// focuser's probe, and how the image degrades across the field. Lengths are millimetres, focus positions
+// focuser steps, temperatures °C and angles radians.
 
 // Aberration settings, without the overall flag derived from them.
 type AberrationSettings = CameraOpticsConfig['aberration']
@@ -61,6 +62,13 @@ const SHAPE: readonly NumberBinding<'backfocus' | 'backfocusBlur' | 'backfocusEl
 	['COLLIMATION_ANGLE', 'Collimation Angle (rad)', 'collimationAngle', -TAU, TAU, 0.01, '%.3f'],
 ]
 
+// Thermal drift of the best focus, SIMULATOR_THERMAL_FOCUS: steps per °C of the snooped focuser's probe, and the
+// temperature, °C, at which there is none.
+const THERMAL: readonly NumberBinding<'thermalDrift' | 'thermalReference'>[] = [
+	['DRIFT', 'Drift (steps/°C)', 'thermalDrift', -10000, 10000, 1, '%.0f'],
+	['REFERENCE', 'Reference (°C)', 'thermalReference', -50, 70, 0.1, '%.1f'],
+]
+
 // Optics of one frame, taken when the shutter closes.
 export interface CameraOpticsState {
 	// Focal length and aperture, millimetres.
@@ -96,6 +104,7 @@ export class CameraOptics extends SimulatorComponent {
 	readonly #features: ReturnType<typeof makeFlagVector>
 	readonly #focus: ReturnType<typeof makeBoundNumberVector>
 	readonly #shape: ReturnType<typeof makeBoundNumberVector>
+	readonly #thermal: ReturnType<typeof makeBoundNumberVector>
 
 	readonly properties: readonly ReturnType<typeof makeBoundNumberVector | typeof makeFlagVector>[]
 
@@ -110,7 +119,8 @@ export class CameraOptics extends SimulatorComponent {
 		this.#features = makeFlagVector('SIMULATOR_ABERRATION_FEATURES', 'Aberration Features', SIMULATION, FEATURES, config.aberration)
 		this.#focus = makeBoundNumberVector('SIMULATOR_ABERRATION_FOCUS', 'Aberration Focus', SIMULATION, FOCUS, { ...config.aberration, bestFocus: config.bestFocus })
 		this.#shape = makeBoundNumberVector('SIMULATOR_ABERRATION_SHAPE', 'Aberration Shape', SIMULATION, SHAPE, config.aberration)
-		this.properties = [this.#telescope, this.#train, this.#features, this.#focus, this.#shape]
+		this.#thermal = makeBoundNumberVector('SIMULATOR_THERMAL_FOCUS', 'Thermal Focus', SIMULATION, THERMAL, config)
+		this.properties = [this.#telescope, this.#train, this.#features, this.#focus, this.#shape, this.#thermal]
 	}
 
 	// Focal length, millimetres.
@@ -123,6 +133,13 @@ export class CameraOptics extends SimulatorComponent {
 		return this.#telescope.elements.APERTURE.value
 	}
 
+	// Shift of the best focus, steps, when the snooped focuser's probe reads `temperature` °C: the drift times the
+	// distance from the reference temperature, or 0 without a reading.
+	thermalShift(temperature: number | undefined) {
+		const { thermalDrift, thermalReference } = readBoundNumberVector(this.#thermal, THERMAL)
+		return temperature === undefined || thermalDrift === 0 ? 0 : thermalDrift * (temperature - thermalReference)
+	}
+
 	// Current optics.
 	snapshot(): CameraOpticsState {
 		const features = readFlagVector(this.#features, FEATURES)
@@ -132,9 +149,9 @@ export class CameraOptics extends SimulatorComponent {
 		return { focalLength: this.focalLength, aperture: this.aperture, cameraAngle: this.config.cameraAngle, mirrored: this.#train.elements.MIRRORED.value, bestFocus, aberration: { ...aberration, enabled } }
 	}
 
-	// Handles TELESCOPE_INFO, SIMULATOR_ABERRATION_FOCUS and SIMULATOR_ABERRATION_SHAPE.
+	// Handles TELESCOPE_INFO, SIMULATOR_ABERRATION_FOCUS, SIMULATOR_ABERRATION_SHAPE and SIMULATOR_THERMAL_FOCUS.
 	handleNumber(vector: NewNumberVector) {
-		const property = vector.name === this.#telescope.name ? this.#telescope : vector.name === this.#focus.name ? this.#focus : vector.name === this.#shape.name ? this.#shape : undefined
+		const property = [this.#telescope, this.#focus, this.#shape, this.#thermal].find((candidate) => candidate.name === vector.name)
 		if (property === undefined) return false
 		if (applyNumberVectorValues(property, vector.elements)) this.bus.notify(property)
 		return true

@@ -98,6 +98,11 @@ export interface CameraOpticsConfig {
 	readonly mirrored: boolean
 	// Focuser position of best focus, steps. Zero disables the focus model.
 	readonly bestFocus: number
+	// Thermal drift of the best focus, steps per °C of the snooped focuser's probe, signed: positive moves it outwards as
+	// it warms. Zero, the default, keeps the best focus whatever the temperature.
+	readonly thermalDrift: number
+	// Probe temperature at which the best focus is `bestFocus`, °C.
+	readonly thermalReference: number
 	// Aberration flags and coefficients; the overall `enabled` flag is derived from the others.
 	readonly aberration: Omit<SyntheticAberrationConfig, 'enabled'>
 }
@@ -241,6 +246,8 @@ export const DEFAULT_CAMERA_SIMULATOR_CONFIG: CameraSimulatorConfig = {
 		cameraAngle: 0,
 		mirrored: false,
 		bestFocus: 50000,
+		thermalDrift: 0,
+		thermalReference: 18,
 		aberration: {
 			sensorTiltEnabled: false,
 			fieldCurvatureEnabled: false,
