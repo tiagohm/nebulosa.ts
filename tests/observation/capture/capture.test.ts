@@ -1974,6 +1974,70 @@ describe('exposure dispatch', () => {
 		}
 	})
 
+	test('awaits the gate of the capturer before the gate of the capture, for every frame of the camera', async () => {
+		const camera = await connected()
+		const order: string[] = []
+		const own = createCapturer({
+			beforeFrame: (gated, { generation }) => {
+				order.push(`capturer:${gated.name}:${generation}`)
+				return Promise.resolve(undefined)
+			},
+		})
+
+		try {
+			const result = await own.start(coordinator, camera, request({ exposureMode: 'fixed', count: 2 }), {
+				beforeFrame: ({ generation }) => {
+					order.push(`capture:${generation}`)
+					return Promise.resolve(undefined)
+				},
+			}).result
+
+			expect(result.ok).toBeTrue()
+			expect(order).toEqual([`capturer:${camera.name}:1`, 'capture:1', `capturer:${camera.name}:2`, 'capture:2'])
+		} finally {
+			own.dispose()
+		}
+	})
+
+	test('ends the capture with the refusal of the gate of the capturer, and its wait with a cancellation', async () => {
+		const camera = await connected()
+		const startExposure = spyOn(cameraManager, 'startExposure')
+		const refusing = createCapturer({ beforeFrame: () => Promise.resolve(failedOperationResult('timeout', 'the dome did not reach the telescope')) })
+		const waiting = Promise.withResolvers<void>()
+		const holding = createCapturer({
+			beforeFrame: (_, __, signal) => {
+				waiting.resolve()
+				return new Promise((resolve) => {
+					signal.addEventListener('abort', () => resolve(undefined))
+				})
+			},
+		})
+
+		try {
+			let ownGate = false
+			const refused = await refusing.start(coordinator, camera, request(), {
+				beforeFrame: () => {
+					ownGate = true
+					return Promise.resolve(undefined)
+				},
+			}).result
+			expect(refused).toEqual(failedOperationResult('timeout', 'the dome did not reach the telescope'))
+			expect(ownGate).toBeFalse()
+			expect(startExposure).not.toHaveBeenCalled()
+
+			const handle = holding.start(coordinator, camera, request())
+			await waiting.promise
+			await handle.cancel()
+			expect(await handle.result).toEqual(failedOperationResult('aborted'))
+			expect(startExposure).not.toHaveBeenCalled()
+			expect(arbiter.availability(keyOf(camera))).toBe('available')
+		} finally {
+			startExposure.mockRestore()
+			refusing.dispose()
+			holding.dispose()
+		}
+	})
+
 	test('fails a dispatch that throws without any physical update and opens no generation', async () => {
 		const camera = await connected()
 		const recording = recorder()

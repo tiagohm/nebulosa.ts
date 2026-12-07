@@ -155,7 +155,16 @@ export interface CameraCapturerOptions {
 	readonly quiesceTimeout?: number
 	// Time retained after quiescence for an outstanding BLOB before the camera is quarantined. Default 100.
 	readonly lateBlobDrainTime?: number
+	// Gate awaited before every frame of every capture of the capturer, before the capture's own
+	// `CameraCaptureHooks.beforeFrame` and with its semantics, such as a dome that must reach the telescope before
+	// any exposure of it; it receives the camera to tell captures apart.
+	readonly beforeFrame?: CameraCapturerFrameGate
 }
+
+// Gate of a capturer awaited before each frame of any of its captures (see `CameraCapturerOptions.beforeFrame`): the
+// camera of the capture, the frame about to be prepared, and the signal of the capture. Resolves undefined to let the
+// frame go, or a failure that ends the capture.
+export type CameraCapturerFrameGate = (camera: Camera, frame: CameraFramePreparation, signal: AbortSignal) => Promise<FailedOperationResult | undefined>
 
 // Persists an auto-saved frame at `path` and resolves once its durability guarantee holds. `data` is the
 // decoded payload, not a copy, and must not be retained beyond the call.
@@ -425,7 +434,7 @@ export class CameraCapturer implements DeviceHandler<Camera>, Disposable {
 				cameraManager: this.cameraManager,
 				options: this.options,
 				listener,
-				beforeFrame,
+				beforeFrame: composeFrameGates(camera, this.options.beforeFrame, beforeFrame),
 				beforeExposure,
 				write: frameWriter,
 				clock,
@@ -1472,4 +1481,16 @@ export async function decodeCameraBlobFromBase64(buffer: Buffer) {
 	const source = base64Source(bufferSource(Buffer.from(data.buffer, data.byteOffset, data.byteLength)))
 	const read = await source.read(output)
 	return read === decodedLength ? output : output.subarray(0, read)
+}
+
+// Returns the gate of a capture of camera: the capturer's gate, then the capture's own, the second awaited only when the
+// first let the frame go and the capture was not aborted meanwhile; undefined when neither is given.
+function composeFrameGates(camera: Camera, capturer: CameraCapturerFrameGate | undefined, capture: CameraFrameGate | undefined): CameraFrameGate | undefined {
+	if (capturer === undefined) return capture
+
+	return async (frame, signal) => {
+		const refusal = await capturer(camera, frame, signal)
+		if (refusal !== undefined || signal.aborted || capture === undefined) return refusal
+		return await capture(frame, signal)
+	}
 }

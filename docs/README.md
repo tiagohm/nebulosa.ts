@@ -11684,6 +11684,8 @@ Stopping and cancelling differ: `stop()` lets the exposure in flight finish and 
 
 Auto-saved frames are named after the local time they were commanded and grouped in a folder per night: in `noon` mode the folder is the local date 12 hours earlier, so a whole night stays in the folder of the evening it began. A capture started as suspendable can pause between two frames and lend its camera to a [Device Reservations](#device-reservations) owner, such as a meridian flip that needs it for plate solving, and then resume as the same session. The capturer never dithers; a dither belongs to whoever sequences the frames.
 
+A capture may hold each frame back behind a gate awaited before the frame is prepared, such as until another service lets it expose: a gate of the capture, given when it starts, and a gate of the capturer, `CameraCapturerOptions.beforeFrame`, awaited first for every frame of every capture with the camera it is for, such as a dome that must reach the telescope before any of its exposures. Either may end the capture with a failure, and a stop or a cancellation ends the wait.
+
 ```ts
 import { tmpdir } from 'os'
 import { IndiClientHandlerSet } from 'nebulosa/src/devices/indi/client'
