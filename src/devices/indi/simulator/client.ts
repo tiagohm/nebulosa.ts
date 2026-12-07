@@ -45,6 +45,11 @@ export class ClientSimulator implements Client {
 		return this.#devices.get(name)
 	}
 
+	// Simulators registered, in registration order.
+	simulators() {
+		return this.#devices.values()
+	}
+
 	// Registers/unregisters a device simulator under its name.
 	register(device: DeviceSimulator) {
 		this.#devices.set(device.name, device)

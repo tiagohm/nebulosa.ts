@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { estimateFlatExposure } from '../../../../src/imaging/analysis/flat/exposure'
+import { estimateFlatBrightness, estimateFlatExposure } from '../../../../src/imaging/analysis/flat/exposure'
 
 test('keeps an exposure whose current level is already inside the target', () => {
 	const result = estimateFlatExposure({ observations: [{ exposure: 1, level: 100 }], levelMode: 'observed', targetRange: [90, 110], exposureRange: [0.1, 10] })
@@ -131,4 +131,49 @@ test('reports allowed-range bounds and limits each absolute exposure step', () =
 test('returns invalid instead of exposing non-finite scalar input or predictions', () => {
 	const result = estimateFlatExposure({ observations: [{ exposure: Number.NaN, level: 100 }], levelMode: 'corrected', targetRange: [90, 110], exposureRange: [0.1, 10] })
 	expect(result).toEqual({ status: 'invalid', method: 'none', diagnostics: [expect.objectContaining({ code: 'targetUnavailable' })] })
+})
+
+test('searches the brightness of a panel at a fixed exposure, rounded to its step, until the level lands in the target', () => {
+	// A linear panel over a pedestal of 1000: 120 digital numbers per unit of brightness.
+	const level = (brightness: number) => 1000 + 120 * brightness
+	const observations: [{ brightness: number; level: number }, ...{ brightness: number; level: number }[]] = [{ brightness: 40, level: level(40) }]
+	const input = { levelMode: 'observed' as const, targetRange: [24000, 26000] as const, brightnessRange: [1, 255] as const, step: 1 }
+
+	expect(estimateFlatBrightness({ ...input, observations }).diagnostics[0].code).toBe('insufficientSamples')
+	observations.push({ brightness: 80, level: level(80) })
+	const next = estimateFlatBrightness({ ...input, observations })
+	expect(next).toMatchObject({ status: 'increase', method: 'affine', recommendedBrightness: 200 })
+	observations.push({ brightness: 200, level: level(200) })
+	expect(estimateFlatBrightness({ ...input, observations })).toMatchObject({ status: 'accepted', recommendedBrightness: 200 })
+})
+
+test('a slightly non-linear panel still converges by interpolation, and a rounding never stalls on the current brightness', () => {
+	// A gamma-like response.
+	const level = (brightness: number) => 1000 + 60000 * (brightness / 255) ** 1.2
+	const input = { levelMode: 'observed' as const, targetRange: [29000, 31000] as const, brightnessRange: [1, 255] as const, step: 1 }
+	const observations: [{ brightness: number; level: number }, ...{ brightness: number; level: number }[]] = [
+		{ brightness: 50, level: level(50) },
+		{ brightness: 200, level: level(200) },
+	]
+
+	for (let i = 0; i < 6; i++) {
+		const estimate = estimateFlatBrightness({ ...input, observations })
+		if (estimate.status === 'accepted') break
+		observations.push({ brightness: estimate.recommendedBrightness!, level: level(estimate.recommendedBrightness!) })
+	}
+
+	const last = observations.at(-1)!
+	expect(last.level).toBeGreaterThanOrEqual(29000)
+	expect(last.level).toBeLessThanOrEqual(31000)
+	expect(Number.isInteger(last.brightness)).toBeTrue()
+
+	// The model asks for a fraction of a step above the current brightness: it moves one whole step.
+	const near = estimateFlatBrightness({ levelMode: 'corrected', targetRange: [1009, 1011], brightnessRange: [1, 255], step: 1, observations: [{ brightness: 100, level: 1000 }] })
+	expect(near).toMatchObject({ status: 'increase', recommendedBrightness: 101 })
+})
+
+test('a brightness range starting at zero or a step that is not positive is invalid', () => {
+	const observations: [{ brightness: number; level: number }] = [{ brightness: 10, level: 100 }]
+	expect(estimateFlatBrightness({ observations, levelMode: 'corrected', targetRange: [190, 210], brightnessRange: [0, 255] }).diagnostics[0].message).toBe('brightness range must contain ordered finite positive values')
+	expect(estimateFlatBrightness({ observations, levelMode: 'corrected', targetRange: [190, 210], brightnessRange: [1, 255], step: 0 }).status).toBe('invalid')
 })

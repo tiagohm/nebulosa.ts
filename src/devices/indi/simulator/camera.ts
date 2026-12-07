@@ -348,7 +348,8 @@ export class CameraSimulator extends DeviceSimulator {
 			fluxScale: (1 + readout.gain / 100) * exposureScale,
 			snrScale: Math.sqrt(Math.max(exposureScale, 0.01)),
 			noise: this.#noise.configFor({ frameType: readout.frameType, exposureTime: duration, temperature, gain: readout.gain, offset: readout.offset, seed: scene.seed }),
-			flat: readout.frameType === 'FLAT' ? { config: this.#flat.snapshot(), seed: scene.seed, signalScale: duration / Math.max(reference, config.shutter.minExposure) } : undefined,
+			// A lit flat panel scales the flat by its brightness; without one, the flat is as configured.
+			flat: readout.frameType === 'FLAT' ? { config: this.#flat.snapshot(), seed: scene.seed, signalScale: (duration / Math.max(reference, config.shutter.minExposure)) * (this.#links.panelIllumination() ?? 1) } : undefined,
 		}
 		const header = cameraFrameHeader({ instrument: this.name, pointing, exposureTime: duration, readout, pixelSize: sensor.pixelSize, temperature, accessories })
 

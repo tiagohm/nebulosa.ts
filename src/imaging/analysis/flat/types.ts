@@ -415,6 +415,44 @@ export interface FlatExposureEstimate {
 	readonly diagnostics: readonly FlatDiagnostic[]
 }
 
+// One approved scalar signal measurement used to estimate a subsequent flat panel brightness at a fixed exposure.
+export interface FlatBrightnessObservation {
+	// Brightness of the panel, in its own units, positive.
+	readonly brightness: number
+	// Observed or pedestal-corrected level for one explicitly selected plane, in digital numbers.
+	readonly level: number
+}
+
+// Scalar brightness-estimation input for one explicitly selected physical plane, at a fixed exposure.
+export interface FlatBrightnessInput {
+	// One or more approved, non-clipped observations in acquisition order; the final item is current.
+	readonly observations: readonly [FlatBrightnessObservation, ...FlatBrightnessObservation[]]
+	// Whether levels include an unknown pedestal or were reference-corrected.
+	readonly levelMode: 'observed' | 'corrected'
+	// Ordered inclusive target interval in digital numbers.
+	readonly targetRange: readonly [minimum: number, maximum: number]
+	// Ordered inclusive allowed brightness interval, in the panel's units, the minimum above zero.
+	readonly brightnessRange: readonly [minimum: number, maximum: number]
+	// Smallest change of brightness the panel accepts, in its units; absent leaves the recommendation unrounded.
+	readonly step?: number
+	// Maximum absolute change from the current brightness, in the panel's units.
+	readonly maximumStep?: number
+}
+
+// Recommended next brightness and the model used to derive it.
+export interface FlatBrightnessEstimate {
+	// Whether to retain, increase, decrease, or accept a range-bound result.
+	readonly status: FlatExposureEstimate['status']
+	// Scalar model used for the recommendation.
+	readonly method: FlatExposureEstimate['method']
+	// Recommended brightness after step, rounding, and allowed-range limits, in the panel's units.
+	readonly recommendedBrightness?: number
+	// Finite model prediction at the unrounded recommendation, in digital numbers.
+	readonly predictedLevel?: number
+	// Structured reasons for invalid or limited estimates.
+	readonly diagnostics: readonly FlatDiagnostic[]
+}
+
 // Input stack for temporal analysis of three or more nominally homogeneous final flats.
 export interface FlatSequenceInput {
 	// Frames in acquisition order; exposure-search ramps do not belong in this stack.

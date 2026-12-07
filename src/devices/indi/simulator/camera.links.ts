@@ -6,12 +6,13 @@ import type { MountManager } from '../manager/mount'
 import type { RotatorManager } from '../manager/rotator'
 import type { WheelManager } from '../manager/wheel'
 import type { ClientSimulator } from './client'
+import { FlatPanelSimulator } from './flatpanel'
 import { FocuserSimulator } from './focuser'
 import { MountSimulator } from './mount'
 import { WheelSimulator } from './wheel'
 
 // Device links of the simulated camera: the mount, focuser, rotator and filter wheel it snoops, and
-// what it reads from them when an exposure opens and closes. A simulated device is reached through its
+// what it reads from them when an exposure opens and closes, with the flat panels of its client that light it. A simulated device is reached through its
 // simulator, which knows more than its INDI properties carry; a real one only through what it reports.
 // Angles are radians unless stated, instants milliseconds.
 
@@ -157,6 +158,21 @@ export class CameraLinks {
 
 		const { rightAscension, declination } = mount.equatorialCoordinate
 		return { startTime: now, center: [rightAscension, declination], time: timeNow(true), orientation: 0, mount: metadata }
+	}
+
+	// Fraction of full brightness of the brightest flat panel simulator of the client whose lamp is on, in [0, 1], which a
+	// flat frame scales its signal by; undefined while none is lit, which leaves the flat as configured. A panel is not
+	// snooped by INDI, so every panel of the client is taken to cover the telescope.
+	panelIllumination(): number | undefined {
+		let illumination: number | undefined
+
+		for (const simulator of this.client.simulators()) {
+			if (!(simulator instanceof FlatPanelSimulator) || !simulator.isOn) continue
+			const fraction = simulator.configuration.maxIntensity > 0 ? simulator.intensity / simulator.configuration.maxIntensity : 0
+			illumination = Math.max(illumination ?? 0, fraction)
+		}
+
+		return illumination
 	}
 
 	// Reads the accessories as the shutter closes.
