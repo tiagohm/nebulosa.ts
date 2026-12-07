@@ -1,12 +1,12 @@
 import { expect, test } from 'bun:test'
 import { eraS2c } from '../../../src/astronomy/coordinates/erfa/erfa'
 import { itrs } from '../../../src/astronomy/coordinates/itrs'
-import { Ellipsoid, gcrs, gcrsRotationAt, geocentricLocation, geodeticLocation, localSiderealTime, polarRadius, rhoCosPhi, rhoSinPhi, subpoint } from '../../../src/astronomy/observer/location'
+import { Ellipsoid, gcrs, gcrsRotationAt, geocentricLocation, geodesicDistance, geodeticLocation, localSiderealTime, polarRadius, rhoCosPhi, rhoSinPhi, subpoint } from '../../../src/astronomy/observer/location'
 import { gcrsToItrsRotationMatrix, Timescale, timeYMDHMS } from '../../../src/astronomy/time/time'
 import { ONE_SECOND, TAU } from '../../../src/core/constants'
 import { matMinus, matMulScalar, matMulTranspose, matTransposeMul, matTransposeMulVec } from '../../../src/math/linear-algebra/mat3'
 import { deg, formatDEC, hour, toHour } from '../../../src/math/units/angle'
-import { meter } from '../../../src/math/units/distance'
+import { meter, toMeter } from '../../../src/math/units/distance'
 import { downloadPerTag } from '../../download'
 
 await downloadPerTag('location')
@@ -173,4 +173,27 @@ test('gcrs rotationAt is orthonormal', () => {
 	expect(mtm[5]).toBeCloseTo(0, 14)
 	expect(mtm[6]).toBeCloseTo(0, 14)
 	expect(mtm[7]).toBeCloseTo(0, 14)
+})
+
+test('geodesic distance', () => {
+	const at = (latitude: number, longitude: number) => ({ latitude: deg(latitude), longitude: deg(longitude) })
+	const meters = (a: ReturnType<typeof at>, b: ReturnType<typeof at>, ellipsoid = Ellipsoid.WGS84) => toMeter(geodesicDistance(a, b, ellipsoid))
+
+	// Worked example of Vincenty's inverse by Geoscience Australia (GDA Technical Manual): Flinders Peak to Buninyong, GRS80.
+	const flinders = at(-(37 + 57 / 60 + 3.7203 / 3600), 144 + 25 / 60 + 29.5244 / 3600)
+	const buninyong = at(-(37 + 39 / 60 + 10.1561 / 3600), 143 + 55 / 60 + 35.3839 / 3600)
+	expect(meters(flinders, buninyong, Ellipsoid.GRS80)).toBeCloseTo(54972.271, 2)
+	expect(meters(buninyong, flinders, Ellipsoid.GRS80)).toBeCloseTo(meters(flinders, buninyong, Ellipsoid.GRS80), 6)
+
+	// Along the equator the geodesic is the equator itself; the meridian quadrant of WGS84 is 10001965.7293 m (GeographicLib 2.3).
+	expect(meters(at(0, 0), at(0, 90))).toBeCloseTo(6378137 * (Math.PI / 2), 3)
+	expect(meters(at(0, 0), at(90, 0))).toBeCloseTo(10001965.7293, 2)
+	// Through the antimeridian, and between coincident points.
+	expect(meters(at(0, 179.9), at(0, -179.9))).toBeCloseTo(6378137 * deg(0.2), 3)
+	expect(meters(at(-22.5, -45.5), at(-22.5, -45.5))).toBe(0)
+
+	// Antipodal points, where the iteration does not converge, stay finite and near the geodesic over the pole (20003931.4586 m).
+	const antipodal = meters(at(0, 0), at(0, 180))
+	expect(Number.isFinite(antipodal)).toBeTrue()
+	expect(Math.abs(antipodal - 20003931.4586) / 20003931.4586).toBeLessThan(0.006)
 })

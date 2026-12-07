@@ -167,3 +167,74 @@ export function subpoint(geocentric: Vec3, time: Time, ellipsoid: Ellipsoid = El
 	const [longitude, latitude, elevation] = eraGc2Gde(radius, flattening, ...itrs)
 	return { longitude: normalizePI(longitude), latitude, elevation, ellipsoid, itrs }
 }
+
+// Tolerance of the iteration of the longitude on the auxiliary sphere in geodesicDistance, in radians: about 6 µm on the
+// ground, well inside the 0.1 mm the inverse solution is accurate to.
+const GEODESIC_TOLERANCE = 1e-12
+
+// Most iterations of the longitude on the auxiliary sphere in geodesicDistance; every pair of points that is not
+// nearly antipodal converges in a handful.
+const GEODESIC_ITERATIONS = 200
+
+// Length of the shortest path on the surface of an ellipsoid between two geodetic positions (latitude and longitude in
+// radians; elevations are ignored), in AU. Solved with Vincenty's inverse formula (Survey Review 23(176), 1975), accurate
+// to about 0.1 mm for every pair of points except nearly antipodal ones, where the iteration does not converge: those
+// fall back to the great-circle distance on a sphere of the mean radius (2a + b) / 3, within about 0.6% of the geodesic.
+// Coincident points are 0, longitudes are compared through the antimeridian, and the result is symmetric.
+export function geodesicDistance(a: Readonly<Pick<GeographicCoordinate, 'latitude' | 'longitude'>>, b: Readonly<Pick<GeographicCoordinate, 'latitude' | 'longitude'>>, ellipsoid: Ellipsoid = Ellipsoid.IERS2010): Distance {
+	const { radius, flattening, oneMinusFlattening } = ELLIPSOID_PARAMETERS[ellipsoid]
+	const polar = radius * oneMinusFlattening
+	const L = normalizePI(b.longitude - a.longitude)
+	// Reduced latitudes on the auxiliary sphere.
+	const U1 = Math.atan(oneMinusFlattening * Math.tan(a.latitude))
+	const U2 = Math.atan(oneMinusFlattening * Math.tan(b.latitude))
+	const sinU1 = Math.sin(U1)
+	const cosU1 = Math.cos(U1)
+	const sinU2 = Math.sin(U2)
+	const cosU2 = Math.cos(U2)
+
+	let lambda = L
+	let sinSigma = 0
+	let cosSigma = 0
+	let sigma = 0
+	let cos2Alpha = 0
+	let cos2SigmaM = 0
+	let converged = false
+
+	for (let i = 0; i < GEODESIC_ITERATIONS; i++) {
+		const sinLambda = Math.sin(lambda)
+		const cosLambda = Math.cos(lambda)
+		const p = cosU2 * sinLambda
+		const q = cosU1 * sinU2 - sinU1 * cosU2 * cosLambda
+		sinSigma = Math.sqrt(p * p + q * q)
+		if (sinSigma === 0) return 0
+		cosSigma = sinU1 * sinU2 + cosU1 * cosU2 * cosLambda
+		sigma = Math.atan2(sinSigma, cosSigma)
+		const sinAlpha = (cosU1 * cosU2 * sinLambda) / sinSigma
+		cos2Alpha = 1 - sinAlpha * sinAlpha
+		// On the equator cos²α is zero and the midpoint term vanishes.
+		cos2SigmaM = cos2Alpha === 0 ? 0 : cosSigma - (2 * sinU1 * sinU2) / cos2Alpha
+		const C = (flattening / 16) * cos2Alpha * (4 + flattening * (4 - 3 * cos2Alpha))
+		const previous = lambda
+		lambda = L + (1 - C) * flattening * sinAlpha * (sigma + C * sinSigma * (cos2SigmaM + C * cosSigma * (-1 + 2 * cos2SigmaM * cos2SigmaM)))
+
+		if (!(Math.abs(lambda) <= Math.PI)) break
+
+		if (Math.abs(lambda - previous) < GEODESIC_TOLERANCE) {
+			converged = true
+			break
+		}
+	}
+
+	if (!converged) {
+		// Nearly antipodal: the great-circle distance of the geodetic positions on the mean sphere.
+		const s = Math.sin((b.latitude - a.latitude) / 2) ** 2 + Math.cos(a.latitude) * Math.cos(b.latitude) * Math.sin(L / 2) ** 2
+		return ((2 * radius + polar) / 3) * 2 * Math.asin(Math.min(1, Math.sqrt(s)))
+	}
+
+	const u2 = (cos2Alpha * (radius * radius - polar * polar)) / (polar * polar)
+	const A = 1 + (u2 / 16384) * (4096 + u2 * (-768 + u2 * (320 - 175 * u2)))
+	const B = (u2 / 1024) * (256 + u2 * (-128 + u2 * (74 - 47 * u2)))
+	const deltaSigma = B * sinSigma * (cos2SigmaM + (B / 4) * (cosSigma * (-1 + 2 * cos2SigmaM * cos2SigmaM) - (B / 6) * cos2SigmaM * (-3 + 4 * sinSigma * sinSigma) * (-3 + 4 * cos2SigmaM * cos2SigmaM)))
+	return polar * A * (sigma - deltaSigma)
+}

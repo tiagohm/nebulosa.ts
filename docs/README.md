@@ -1787,6 +1787,22 @@ console.log(rhoCosPhi(site), rhoSinPhi(site))
 console.log(toKilometer(polarRadius(Ellipsoid.IERS2010))) // 6356.752 — km
 ```
 
+### Geodesic Distance
+
+The distance between two sites on the Earth is the length of the shortest path between them on the reference ellipsoid, the geodesic, which a sphere misplaces by up to about 0.5%. `geodesicDistance` solves it with Vincenty's inverse formula, accurate to about 0.1 mm, from the geodetic latitudes and longitudes (elevations are ignored) on the chosen ellipsoid (IERS2010 by default). Coincident sites are 0, longitudes are compared through the antimeridian, and the result is symmetric. Nearly antipodal sites, where the iteration does not converge, fall back to the great-circle distance on a sphere of the mean radius, within about 0.6%.
+
+```ts
+import { Ellipsoid, geodesicDistance } from 'nebulosa/src/astronomy/observer/location'
+import { deg } from 'nebulosa/src/math/units/angle'
+import { toMeter } from 'nebulosa/src/math/units/distance'
+
+// Flinders Peak to Buninyong, Victoria, on GRS80 (the worked example of Geoscience Australia).
+const flinders = { latitude: deg(-37.9510334), longitude: deg(144.4248678) }
+const buninyong = { latitude: deg(-37.6528211), longitude: deg(143.9264955) }
+
+console.log(toMeter(geodesicDistance(flinders, buninyong, Ellipsoid.GRS80))) // 54972.27 — meters
+```
+
 ### Geographic Sub-point
 
 The sub-point of a celestial position is the point on the Earth's surface directly beneath it: the geodetic longitude and latitude where the ellipsoid normal through the position meets the ellipsoid, plus the height above it. It is how a satellite, the Moon, or any geocentric vector is placed on a map.
