@@ -11,19 +11,48 @@ interface PendingSafetyMonitor {
 	connection?: DefSwitchVector | SetSwitchVector
 	// Latest safety vector used to seed the fail-closed domain state.
 	safetyStatus?: DefLightVector | SetLightVector
+	// Whether a native INDI standalone was withdrawn because its driver stayed connected without SAFETY_STATUS;
+	// it is materialized again only once the driver publishes SAFETY_STATUS.
+	withdrawn?: boolean
+}
+
+// Time a connected native INDI standalone may go without SAFETY_STATUS before it is withdrawn, in milliseconds. An
+// INDI driver defines its properties right after it connects, so a driver still without the light after this long is
+// an auxiliary device of another kind, such as a relay or power box.
+export const STANDALONE_GRACE = 5000
+
+// Options of a SafetyMonitorManager.
+export interface SafetyMonitorManagerOptions {
+	// Time a connected native INDI standalone may go without SAFETY_STATUS before it is withdrawn, in milliseconds;
+	// STANDALONE_GRACE when absent.
+	readonly standaloneGrace?: number
+}
+
+// Withdrawal pending for a connected native INDI standalone without SAFETY_STATUS.
+interface StandaloneGrace {
+	// Client of the standalone.
+	readonly client: Client
+	// Timer that withdraws it.
+	readonly timer: ReturnType<typeof setTimeout>
 }
 
 // Manager for the transversal INDI SAFETY_STATUS light property. Known primary devices are exposed through
-// a safety-monitor proxy; a native INDI standalone is created only for an AUXILIARY driver.
+// a safety-monitor proxy; a native INDI standalone is created only for an AUXILIARY driver. Since an INDI driver
+// defines SAFETY_STATUS only once connected, a disconnected AUXILIARY driver is kept as a candidate that can be
+// connected; once connected, one that does not define SAFETY_STATUS within the standalone grace is withdrawn, and
+// comes back only if it later publishes SAFETY_STATUS. Alpaca standalones are always safety monitors.
 export class SafetyMonitorManager extends DeviceManager<SafetyMonitor> {
 	// Discovery state is isolated by client and released when that client closes.
 	readonly #pendingByClient = new WeakMap<Client, Map<string, PendingSafetyMonitor>>()
+	// Withdrawals pending for connected native INDI standalones without SAFETY_STATUS.
+	readonly #graces = new Map<SafetyMonitor, StandaloneGrace>()
 
 	// Parent provider must cover the primary device managers and must not resolve this manager itself. properties
-	// is the registry shared with the other managers (see DeviceManager).
+	// is the registry shared with the other managers (see DeviceManager), and options sets the standalone grace.
 	constructor(
 		readonly provider: DeviceProvider<Device>,
 		properties?: IndiPropertyRegistry,
+		readonly options: SafetyMonitorManagerOptions = {},
 	) {
 		super(properties)
 	}
@@ -48,9 +77,11 @@ export class SafetyMonitorManager extends DeviceManager<SafetyMonitor> {
 		return pending
 	}
 
-	// Whether the cached driver identity authorizes a parentless standalone for this backend.
+	// Whether the cached driver identity authorizes a parentless standalone for this backend: an Alpaca safety monitor,
+	// or an AUXILIARY INDI driver that was not withdrawn, unless it published SAFETY_STATUS since.
 	#canCreateStandalone(client: Client, pending: PendingSafetyMonitor) {
 		if (client.type === 'ALPACA') return true
+		if (pending.withdrawn && pending.safetyStatus === undefined) return false
 		const value = pending.driverInfo?.elements.DRIVER_INTERFACE?.value
 		return value !== undefined && isInterfaceType(+value, DeviceInterfaceType.AUXILIARY)
 	}
@@ -112,7 +143,43 @@ export class SafetyMonitorManager extends DeviceManager<SafetyMonitor> {
 
 		if (device !== undefined) {
 			super.switchVector(client, message, tag)
+			this.#watch(client, device)
 		}
+	}
+
+	// Starts the standalone grace of a connected native INDI standalone that has no SAFETY_STATUS yet, and cancels it
+	// for one that disconnected or published it.
+	#watch(client: Client, device: SafetyMonitor) {
+		if (device.parentId !== undefined || client.type === 'ALPACA') return
+
+		if (!device.connected || this.#pending(client, device.name, false)?.safetyStatus !== undefined) {
+			this.#cancelGrace(device)
+			return
+		}
+
+		if (this.#graces.has(device)) return
+
+		const timer = setTimeout(() => this.#withdraw(client, device), this.options.standaloneGrace ?? STANDALONE_GRACE)
+		// A pending withdrawal must not keep the process alive on its own.
+		if (typeof timer === 'object') timer.unref()
+		this.#graces.set(device, { client, timer })
+	}
+
+	// Withdraws a standalone whose grace ended while it was still connected without SAFETY_STATUS.
+	#withdraw(client: Client, device: SafetyMonitor) {
+		this.#graces.delete(device)
+		const pending = this.#pending(client, device.name, false)
+		if (pending === undefined || pending.safetyStatus !== undefined || !device.connected || this.get(client, device.name) !== device) return
+		pending.withdrawn = true
+		this.remove(device)
+	}
+
+	// Cancels the standalone grace of a device, if any.
+	#cancelGrace(device: SafetyMonitor) {
+		const grace = this.#graces.get(device)
+		if (grace === undefined) return
+		clearTimeout(grace.timer)
+		this.#graces.delete(device)
 	}
 
 	// Applies the aggregate SAFETY_STATUS state; omitted set-vector states preserve the previous value.
@@ -123,6 +190,7 @@ export class SafetyMonitorManager extends DeviceManager<SafetyMonitor> {
 		const device = this.#materialize(client, message.device)
 
 		if (device === undefined) return
+		this.#cancelGrace(device)
 
 		if (message.state !== undefined) {
 			const safe = message.state === 'Ok'
@@ -148,6 +216,7 @@ export class SafetyMonitorManager extends DeviceManager<SafetyMonitor> {
 		const device = this.get(client, message.device)
 
 		if (device !== undefined) {
+			if (!message.name) this.#cancelGrace(device)
 			device.safe = false
 			this.updated(device, 'safe', 'Idle')
 
@@ -169,8 +238,14 @@ export class SafetyMonitorManager extends DeviceManager<SafetyMonitor> {
 		}
 	}
 
-	// Drops all managed devices, raw properties, and discovery vectors belonging to a closed client.
+	// Drops all managed devices, raw properties, discovery vectors, and pending withdrawals belonging to a closed client.
 	close(client: Client, server: boolean) {
+		for (const [device, grace] of this.#graces) {
+			if (grace.client !== client) continue
+			clearTimeout(grace.timer)
+			this.#graces.delete(device)
+		}
+
 		super.close(client, server)
 		this.#pendingByClient.delete(client)
 	}

@@ -68,6 +68,60 @@ test('creates only AUXILIARY native INDI standalones', () => {
 	expect(manager.get(client, 'Not Auxiliary')).toBeUndefined()
 })
 
+test('withdraws a connected native INDI standalone that does not publish SAFETY_STATUS within its grace', async () => {
+	const removed: string[] = []
+	const manager = new SafetyMonitorManager({ get: () => undefined }, undefined, { standaloneGrace: 20 })
+	manager.addHandler({ added: () => {}, updated: () => {}, removed: (device) => removed.push(device.name) })
+
+	// A disconnected candidate stays, so it can be connected.
+	manager.textVector(client, driverInfo('Relay', DeviceInterfaceType.AUXILIARY), 'defTextVector')
+	manager.switchVector(client, connection('Relay', false), 'defSwitchVector')
+	await Bun.sleep(40)
+	expect(manager.get(client, 'Relay')).toBeDefined()
+
+	// Connected without SAFETY_STATUS, it is withdrawn once the grace ends, and a connection vector does not bring it back.
+	manager.switchVector(client, connection('Relay', true), 'setSwitchVector')
+	expect(manager.get(client, 'Relay')).toBeDefined()
+	await Bun.sleep(40)
+	expect(manager.get(client, 'Relay')).toBeUndefined()
+	expect(removed).toEqual(['Relay'])
+	manager.switchVector(client, connection('Relay', true), 'setSwitchVector')
+	expect(manager.get(client, 'Relay')).toBeUndefined()
+
+	// Publishing SAFETY_STATUS later makes it a safety monitor again.
+	manager.lightVector(client, safetyStatus('Relay', 'Ok'), 'defLightVector')
+	expect(manager.get(client, 'Relay')?.safe).toBeTrue()
+})
+
+test('keeps a connected native INDI standalone that publishes SAFETY_STATUS within its grace', async () => {
+	const manager = new SafetyMonitorManager({ get: () => undefined }, undefined, { standaloneGrace: 20 })
+
+	manager.textVector(client, driverInfo('Safety', DeviceInterfaceType.AUXILIARY), 'defTextVector')
+	manager.switchVector(client, connection('Safety', true), 'defSwitchVector')
+	manager.lightVector(client, safetyStatus('Safety', 'Alert'), 'defLightVector')
+	await Bun.sleep(40)
+	expect(manager.get(client, 'Safety')).toMatchObject({ connected: true, safe: false })
+})
+
+test('never withdraws an Alpaca standalone, and closing a client cancels its pending withdrawals', async () => {
+	const { recordingClient } = createRecordingClient('ALPACA')
+	const alpaca = { ...recordingClient, type: 'ALPACA' as const }
+	const manager = new SafetyMonitorManager({ get: () => undefined }, undefined, { standaloneGrace: 20 })
+
+	manager.textVector(alpaca, driverInfo('Alpaca Safety', DeviceInterfaceType.AUXILIARY), 'defTextVector')
+	manager.switchVector(alpaca, connection('Alpaca Safety', true), 'setSwitchVector')
+	await Bun.sleep(40)
+	expect(manager.get(alpaca, 'Alpaca Safety')).toBeDefined()
+
+	const removed: string[] = []
+	manager.addHandler({ added: () => {}, updated: () => {}, removed: (device) => removed.push(device.name) })
+	manager.textVector(client, driverInfo('Relay', DeviceInterfaceType.AUXILIARY), 'defTextVector')
+	manager.switchVector(client, connection('Relay', true), 'setSwitchVector')
+	manager.close(client, false)
+	await Bun.sleep(40)
+	expect(removed).toEqual(['Relay'])
+})
+
 test('creates a proxy without replacing parent interfaces', () => {
 	let cameraUpdated = 0
 
