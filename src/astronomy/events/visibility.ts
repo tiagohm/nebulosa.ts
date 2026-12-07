@@ -1,14 +1,17 @@
 import { PIOVERTWO } from '../../core/constants'
+import type { Vec3 } from '../../math/linear-algebra/vec3'
 import type { Angle } from '../../math/units/angle'
-import { separationFrom, type PositionOverTime } from '../coordinates/astrometry'
+import { equatorial, separationFrom, type PositionOverTime } from '../coordinates/astrometry'
+import { equatorialFromJ2000, equatorialToHorizontal } from '../coordinates/coordinate'
 import { airmassKastenYoung } from '../formulas'
-import type { GeographicPosition } from '../observer/location'
+import { type HorizonSample, horizonMinimumAltitudeLookup } from '../observer/horizon'
+import { type GeographicPosition, localSiderealTime } from '../observer/location'
 import { type Time, timeSubtract } from '../time/time'
 import { altitudeOf } from './horizon'
 import { searchIntervals, type TimeSearchOptions } from './search'
 
-// Intervals in which a target clears a set of observing constraints at once: a minimum altitude, a
-// maximum Kasten–Young airmass, a maximum solar altitude, and minimum angular separations from the
+// Intervals in which a target clears a set of observing constraints at once: a minimum altitude, a local
+// horizon of obstructions, a maximum Kasten–Young airmass, a maximum solar altitude, and minimum angular separations from the
 // Sun and Moon, the lunar one optionally enforced only while the Moon is above a given altitude. The target, Sun, and Moon use ICRS-oriented direction callbacks. No origin or
 // correction-stage transformations are applied: callers choose matching origins and corrections,
 // including topocentric parallax when desired. Each provider may reuse its own borrowed storage.
@@ -35,6 +38,10 @@ export interface VisibilitySources extends TimeSearchOptions {
 export interface VisibilityConstraints {
 	// Minimum geometric altitude of the target.
 	readonly minimumAltitude?: Angle
+	// Local horizon of obstructions: the minimum geometric altitude at each azimuth, interpolated as
+	// horizonMinimumAltitude does. Combined with minimumAltitude and maximumAirmass by keeping the stricter
+	// altitude at the azimuth of the target. Empty or omitted applies no obstruction.
+	readonly horizon?: readonly HorizonSample[]
 	// Maximum Kasten–Young airmass of the target. Combined with minimumAltitude by keeping the stricter
 	// altitude. An airmass below 1 cannot occur above the horizon and yields no windows.
 	readonly maximumAirmass?: number
@@ -94,11 +101,14 @@ export function visibilityWindows(targetAt: PositionOverTime, location: Geograph
 	const minimumMoonSeparation = constraints.minimumMoonSeparation
 	const minimumSunSeparation = constraints.minimumSunSeparation
 	const moonSeparationHorizon = minimumMoonSeparation !== undefined ? constraints.moonSeparationHorizon : undefined
-	const needsTarget = minimumAltitude !== undefined || minimumSunSeparation !== undefined || minimumMoonSeparation !== undefined
+	const obstruction = constraints.horizon !== undefined && constraints.horizon.length > 0 ? horizonMinimumAltitudeLookup(constraints.horizon) : undefined
+	const needsTarget = minimumAltitude !== undefined || obstruction !== undefined || minimumSunSeparation !== undefined || minimumMoonSeparation !== undefined
 	const needsSun = maximumSunAltitude !== undefined || minimumSunSeparation !== undefined
-	const targetAltitudeLimit = minimumAltitude
+	// The altitude bound of the target: the stricter of the scalar limit and the horizon at its azimuth.
+	const targetAltitudeLimit = minimumAltitude ?? (obstruction !== undefined ? -PIOVERTWO : undefined)
 	let epoch = Number.NaN
 	let targetAltitude = 0
+	let targetHorizon = -PIOVERTWO
 	let solarAltitude = 0
 	let solarSeparation = 0
 	let lunarSeparation = 0
@@ -112,7 +122,13 @@ export function visibilityWindows(targetAt: PositionOverTime, location: Geograph
 		const target = needsTarget ? targetAt(time) : undefined
 		const solar = needsSun ? sunAt?.(time) : undefined
 		const lunar = minimumMoonSeparation !== undefined ? moonAt?.(time) : undefined
-		if (targetAltitudeLimit !== undefined && target !== undefined) targetAltitude = altitudeOf(target, time, location)
+		if (obstruction !== undefined && target !== undefined) {
+			const [azimuth, altitude] = horizontal(target, time, location)
+			targetAltitude = altitude
+			targetHorizon = obstruction(azimuth)
+		} else if (targetAltitudeLimit !== undefined && target !== undefined) {
+			targetAltitude = altitudeOf(target, time, location)
+		}
 		if (maximumSunAltitude !== undefined && solar !== undefined) solarAltitude = altitudeOf(solar, time, location)
 		if (minimumSunSeparation !== undefined && target !== undefined && solar !== undefined) solarSeparation = separationFrom(target, solar)
 		if (minimumMoonSeparation !== undefined && target !== undefined && lunar !== undefined) lunarSeparation = separationFrom(target, lunar)
@@ -124,7 +140,8 @@ export function visibilityWindows(targetAt: PositionOverTime, location: Geograph
 	if (targetAltitudeLimit !== undefined)
 		margins.push((time) => {
 			evaluate(time)
-			return targetAltitude - targetAltitudeLimit
+			// The horizon interpolates continuously in azimuth, so the margin stays continuous for the root finder.
+			return targetAltitude - Math.max(targetAltitudeLimit, targetHorizon)
 		})
 	if (maximumSunAltitude !== undefined)
 		margins.push((time) => {
@@ -145,4 +162,12 @@ export function visibilityWindows(targetAt: PositionOverTime, location: Geograph
 			return moonSeparationHorizon === undefined ? separation : Math.max(separation, moonSeparationHorizon - lunarAltitude)
 		})
 	return searchIntervals(margins, start, end, sources)
+}
+
+// Geometric azimuth and altitude of a J2000 direction at a time and observer, in radians: azimuth north through
+// east, as altitudeOf computes the altitude.
+function horizontal(direction: Readonly<Vec3>, time: Time, location: GeographicPosition) {
+	const [ra2000, dec2000] = equatorial(direction)
+	const [rightAscension, declination] = equatorialFromJ2000(ra2000, dec2000, time)
+	return equatorialToHorizontal(rightAscension, declination, location.latitude, localSiderealTime(time, location, false))
 }

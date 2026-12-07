@@ -148,3 +148,34 @@ test('a lunar horizon enforces the moon separation only while the moon is above 
 	expect(visibilityWindows(same, SITE, DAY, end, { minimumMoonSeparation: deg(10), moonSeparationHorizon: -PIOVERTWO }, { moonAt: same })).toEqual([])
 	expect(visibilityWindows(same, SITE, DAY, end, { minimumMoonSeparation: deg(10), moonSeparationHorizon: PIOVERTWO }, { moonAt: same })).toHaveLength(1)
 })
+
+test('a local horizon delays the rise behind an eastern wall and keeps the scalar limit in the open west', () => {
+	const end = timeShift(DAY, 1)
+	// A 30° wall over the eastern half of the sky and an open western half: Sirius rises near azimuth 107° and sets near 253°.
+	const horizon = [
+		{ azimuth: deg(10), minimumAltitude: deg(30) },
+		{ azimuth: deg(170), minimumAltitude: deg(30) },
+		{ azimuth: deg(190), minimumAltitude: 0 },
+		{ azimuth: deg(350), minimumAltitude: 0 },
+	]
+	const walled = visibilityWindows(() => SIRIUS, SITE, DAY, end, { horizon })
+	const east = riseTransitSet(() => SIRIUS, SITE, DAY, { horizon: deg(30) })
+	const west = riseTransitSet(() => SIRIUS, SITE, DAY, { horizon: 0 })
+	if (east.rise === undefined || west.set === undefined) throw new Error('expected altitude crossings')
+	expect(walled).toHaveLength(1)
+	expect(secondsBetween(walled[0].start, east.rise)).toBeLessThan(2)
+	expect(secondsBetween(walled[0].end, west.set)).toBeLessThan(2)
+
+	// The stricter of the scalar limit and the horizon decides: 10° in the open west, the wall in the east.
+	const floored = visibilityWindows(() => SIRIUS, SITE, DAY, end, { minimumAltitude: deg(10), horizon })
+	const westFloor = riseTransitSet(() => SIRIUS, SITE, DAY, { horizon: deg(10) })
+	if (westFloor.set === undefined) throw new Error('expected a set crossing')
+	expect(secondsBetween(floored[0].start, east.rise)).toBeLessThan(2)
+	expect(secondsBetween(floored[0].end, westFloor.set)).toBeLessThan(2)
+})
+
+test('an empty local horizon is the same as none', () => {
+	const end = timeShift(DAY, 1)
+	expect(visibilityWindows(() => SIRIUS, SITE, DAY, end, { minimumAltitude: deg(20), horizon: [] })).toEqual(visibilityWindows(() => SIRIUS, SITE, DAY, end, { minimumAltitude: deg(20) }))
+	expect(visibilityWindows(() => SIRIUS, SITE, DAY, end, { horizon: [] })).toHaveLength(1)
+})
