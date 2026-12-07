@@ -1,10 +1,7 @@
-import { takiToEnuMatrix } from '../../../astronomy/coordinates/frame.local'
 import { localSiderealTime } from '../../../astronomy/observer/location'
 import { timeUnix } from '../../../astronomy/time/time'
-import { PI, RAD2DEG } from '../../../core/constants'
-import { normalizePI } from '../../../math/units/angle'
-import { solveDomeSlitFromMount } from '../../../observation/dome/slit'
-import { createCanonicalEquatorialGeometry } from '../../../observation/mount/kinematics'
+import { RAD2DEG } from '../../../core/constants'
+import { domeSlitForEquatorialMount } from '../../../observation/dome/slit'
 import type { Mount, PierSide } from '../device'
 import { makeNumberVector, makeSwitchVector, type NewNumberVector, type NewSwitchVector } from '../types'
 import { type ComponentBus, SimulatorComponent } from './component'
@@ -51,18 +48,11 @@ export class DomeGeometry extends SimulatorComponent {
 	// optical ray never leaves the dome, which a mount outside the dome would make possible.
 	slitAzimuth(mount: Mount) {
 		const { DM_DOME_RADIUS, DM_NORTH_DISPLACEMENT, DM_EAST_DISPLACEMENT, DM_UP_DISPLACEMENT, DM_OTA_OFFSET } = this.#measurements.elements
-		const { latitude } = mount.geographicCoordinate
 		const { rightAscension, declination } = mount.equatorialCoordinate
-		const lst = localSiderealTime(timeUnix(mount.time.utc / 1000), mount.geographicCoordinate)
-		const hourAngle = normalizePI(lst - rightAscension)
-		// The Taki frame of the mount, with +y east, put at the displaced axes intersection in the dome's ENU frame.
-		const geometry = createCanonicalEquatorialGeometry({
-			baseToWorld: { rotation: takiToEnuMatrix(latitude), translation: [DM_EAST_DISPLACEMENT.value, DM_NORTH_DISPLACEMENT.value, DM_UP_DISPLACEMENT.value] },
-			opticalOrigin: [0, -DM_OTA_OFFSET.value, 0],
-		})
-		// The east side reaches the same direction through the pole, which carries the offset across the pier.
-		const encoders = this.#pierSide(mount) === 'EAST' ? { primary: hourAngle + PI, secondary: PI - declination } : { primary: hourAngle, secondary: declination }
-		const slit = solveDomeSlitFromMount(geometry, encoders, { center: [0, 0, 0], radius: DM_DOME_RADIUS.value })
+		const localSiderealTimeAtMount = localSiderealTime(timeUnix(mount.time.utc / 1000), mount.geographicCoordinate)
+		const position = { rightAscension, declination, latitude: mount.geographicCoordinate.latitude, localSiderealTime: localSiderealTimeAtMount, side: this.#pierSide(mount) === 'EAST' ? 'EAST' : 'WEST' } as const
+		const geometry = { radius: DM_DOME_RADIUS.value, northDisplacement: DM_NORTH_DISPLACEMENT.value, eastDisplacement: DM_EAST_DISPLACEMENT.value, upDisplacement: DM_UP_DISPLACEMENT.value, otaOffset: DM_OTA_OFFSET.value }
+		const slit = domeSlitForEquatorialMount(position, geometry)
 		return slit === undefined ? undefined : slit.azimuth * RAD2DEG
 	}
 

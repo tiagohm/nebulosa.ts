@@ -1,10 +1,11 @@
 import { expect, test } from 'bun:test'
+import { equatorialToHorizontal } from '../../../src/astronomy/coordinates/coordinate'
 import { enuVectorToHorizontal, horizontalToEnuVector } from '../../../src/astronomy/coordinates/frame.local'
 import { PI, PIOVERTWO } from '../../../src/core/constants'
 import { matMulVec, matRodriguesRotation } from '../../../src/math/linear-algebra/mat3'
 import { vecX, vecY, vecZero } from '../../../src/math/linear-algebra/vec3'
 import { deg } from '../../../src/math/units/angle'
-import { domeAzimuthError, intersectRaySphere, isDomeMoveRequired, mountPoseToOpticalRay, solveDomeSlit, solveDomeSlitFromMount } from '../../../src/observation/dome/slit'
+import { domeAzimuthError, domeSlitForEquatorialMount, intersectRaySphere, isDomeMoveRequired, mountPoseToOpticalRay, solveDomeSlit, solveDomeSlitFromMount } from '../../../src/observation/dome/slit'
 import { applyDirectionAlignment, fitMountAlignment } from '../../../src/observation/mount/alignment'
 import { createIdealAltAzGeometry, mountDirectionFromEncoders, mountPoseFromEncoders, solveMountEncoders } from '../../../src/observation/mount/kinematics'
 
@@ -108,4 +109,31 @@ test('recovered alignment is materialized once in the end-to-end dome solution',
 	expectVectorClose(mountDirectionFromEncoders(aligned, encoders), target, 10)
 	expect(Math.hypot(slit.point[0], slit.point[1], slit.point[2])).toBeCloseTo(4, 11)
 	for (let i = 0; i < 9; i++) expect(aligned.baseToWorld.rotation[i]).toBeCloseTo(trueRotation[i], 10)
+})
+
+test('a German equatorial mount at the centre of a dome looks out at the azimuth of its target on either side', () => {
+	const latitude = deg(-23.5)
+	const localSiderealTime = deg(100)
+	const rightAscension = deg(70)
+	const declination = deg(-10)
+	const [azimuth] = equatorialToHorizontal(rightAscension, declination, latitude, localSiderealTime)
+	const centred = { radius: 2.5, northDisplacement: 0, eastDisplacement: 0, upDisplacement: 0, otaOffset: 0 }
+
+	const west = domeSlitForEquatorialMount({ rightAscension, declination, latitude, localSiderealTime, side: 'WEST' }, centred)!
+	const east = domeSlitForEquatorialMount({ rightAscension, declination, latitude, localSiderealTime, side: 'EAST' }, centred)!
+	expect(west.azimuth).toBeCloseTo(azimuth, 9)
+	expect(east.azimuth).toBeCloseTo(azimuth, 9)
+})
+
+test('the offset of the tube moves the slit to opposite sides of the target on the two sides of the pier', () => {
+	const position = { rightAscension: deg(70), declination: deg(-10), latitude: deg(-23.5), localSiderealTime: deg(100) }
+	const [azimuth] = equatorialToHorizontal(position.rightAscension, position.declination, position.latitude, position.localSiderealTime)
+	const displaced = { radius: 2.5, northDisplacement: 0.2, eastDisplacement: -0.1, upDisplacement: 0.3, otaOffset: 0.4 }
+
+	const west = domeSlitForEquatorialMount({ ...position, side: 'WEST' }, displaced)!
+	const east = domeSlitForEquatorialMount({ ...position, side: 'EAST' }, displaced)!
+	expect(Math.abs(domeAzimuthError(west.azimuth, east.azimuth))).toBeGreaterThan(deg(5))
+	expect(Math.sign(domeAzimuthError(azimuth, west.azimuth))).toBe(-Math.sign(domeAzimuthError(azimuth, east.azimuth)))
+	// A mount far outside the dome, looking away from it, finds no slit.
+	expect(domeSlitForEquatorialMount({ ...position, side: 'WEST' }, { ...displaced, northDisplacement: 10 })).toBeUndefined()
 })

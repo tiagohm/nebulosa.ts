@@ -1,6 +1,8 @@
+import { takiToEnuMatrix } from '../../astronomy/coordinates/frame.local'
+import { PI } from '../../core/constants'
 import { type Vec3, vecDot, vecLength, vecMinus, vecNormalize, vecPlus, vecMulScalar } from '../../math/linear-algebra/vec3'
 import { normalizeAngle, normalizePI, type Angle } from '../../math/units/angle'
-import { mountPoseFromEncoders, type MountEncoderPosition, type MountPose, type TwoAxisMountGeometry } from '../mount/kinematics'
+import { createCanonicalEquatorialGeometry, mountPoseFromEncoders, type MountEncoderPosition, type MountPose, type TwoAxisMountGeometry } from '../mount/kinematics'
 
 // Pure spherical-dome geometry driven by a physical optical ray. Points and distances are metres;
 // azimuth is north through east in ENU and rotations contain no device or timing state.
@@ -41,6 +43,49 @@ export interface DomeSlitSolution extends RaySphereIntersection {
 	readonly altitude: Angle
 	// Offset- and direction-adjusted command azimuth normalized to 0..TAU, in radians.
 	readonly commandAzimuth: Angle
+}
+
+// Where a German equatorial mount points, as the slit of a dome around it has to follow it.
+export interface EquatorialMountPosition {
+	// Right ascension and declination of date the mount points at, in radians.
+	readonly rightAscension: Angle
+	readonly declination: Angle
+	// Geodetic latitude of the site, in radians, north positive.
+	readonly latitude: Angle
+	// Local sidereal time at the site, in radians.
+	readonly localSiderealTime: Angle
+	// Side of the pier the tube is on: WEST looks east of the meridian with the tube west of the pier, EAST the other way.
+	readonly side: 'EAST' | 'WEST'
+}
+
+// Measurements of a dome and of the German equatorial mount inside it, in metres, as INDI's DOME_MEASUREMENTS states
+// them: the dome a sphere of the radius centred on the dome, the intersection of the mount's axes displaced from that
+// centre, and the optical axis offset from that intersection along the declination axis.
+export interface DomeMountGeometry {
+	// Radius of the dome, positive.
+	readonly radius: number
+	// Displacement of the intersection of the axes from the centre of the dome, north, east, and up positive.
+	readonly northDisplacement: number
+	readonly eastDisplacement: number
+	readonly upDisplacement: number
+	// Offset of the optical axis from the intersection of the axes along the declination axis, towards the west of the
+	// pier with the tube on the west side.
+	readonly otaOffset: number
+}
+
+// Returns where the slit of a dome has to be for a German equatorial mount to look out through it, or undefined when its
+// optical ray never leaves the dome (a mount outside it). The mount's Taki frame is put at the displaced intersection of
+// its axes in the dome's ENU frame, its hour angle and declination become encoder angles, the east side of the pier
+// reaching the same direction through the pole, and the ray is intersected with the dome's sphere. With every
+// displacement and offset zero the slit is at the azimuth of the target itself, on either side.
+export function domeSlitForEquatorialMount(mount: Readonly<EquatorialMountPosition>, dome: Readonly<DomeMountGeometry>): DomeSlitSolution | undefined {
+	const hourAngle = normalizePI(mount.localSiderealTime - mount.rightAscension)
+	const geometry = createCanonicalEquatorialGeometry({
+		baseToWorld: { rotation: takiToEnuMatrix(mount.latitude), translation: [dome.eastDisplacement, dome.northDisplacement, dome.upDisplacement] },
+		opticalOrigin: [0, -dome.otaOffset, 0],
+	})
+	const encoders = mount.side === 'EAST' ? { primary: hourAngle + PI, secondary: PI - mount.declination } : { primary: hourAngle, secondary: mount.declination }
+	return solveDomeSlitFromMount(geometry, encoders, { center: [0, 0, 0], radius: dome.radius })
 }
 
 // Relative tolerance used only to clamp a slightly negative tangency discriminant to zero.

@@ -9711,11 +9711,13 @@ A telescope in a dome rarely has its optical axis through the center of the dome
 
 `solveDomeSlit` intersects the optical ray with a spherical dome and returns the azimuth and altitude of that point as seen from the dome center, plus the azimuth to command, mapped by the zero offset and the counting direction of the controller. Points and distances are meters in a shared east, north, up frame and azimuths are radians north through east. `solveDomeSlitFromMount` takes the ray from the forward kinematics of the mount (see [Mount Kinematics](#mount-kinematics)), so the pivot offsets and the optical origin are accounted for. To follow the telescope, the dome azimuth error is the shortest signed correction across north, and a move is needed only when it exceeds a tolerance.
 
+`domeSlitForEquatorialMount` does the same for a German equatorial mount from what a driver reports: where it points (right ascension and declination of date), the latitude and local sidereal time of the site, the side of the pier the tube is on, and the measurements INDI's `DOME_MEASUREMENTS` gives (the dome radius, the north, east, and up displacement of the axes intersection from the dome center, and the offset of the tube along the declination axis). The east side of the pier reaches the same direction through the pole, so the offset of the tube moves the slit to opposite sides of the target on the two sides.
+
 The dome is a sphere and the slit a point: the width of the slit, the shadow of the dome on the aperture and a dome that is not spherical are not modeled.
 
 ```ts
 import { deg } from 'nebulosa/src/math/units/angle'
-import { domeAzimuthError, isDomeMoveRequired, solveDomeSlit, solveDomeSlitFromMount } from 'nebulosa/src/observation/dome/slit'
+import { domeAzimuthError, domeSlitForEquatorialMount, isDomeMoveRequired, solveDomeSlit, solveDomeSlitFromMount } from 'nebulosa/src/observation/dome/slit'
 import { createCanonicalEquatorialGeometry } from 'nebulosa/src/observation/mount/kinematics'
 
 // A dome of 2 m radius centered at the origin, and a ray from its center looking east at an altitude of 30°.
@@ -9727,6 +9729,11 @@ console.log(slit.azimuth, slit.altitude, slit.commandAzimuth) // 90°, 30° and 
 const geometry = createCanonicalEquatorialGeometry({ primaryPivot: [0, 0, 0.4], secondaryPivot: [0, 0, 0.4], opticalOrigin: [0.25, 0, 0.4] })
 const target = solveDomeSlitFromMount(geometry, { primary: deg(30), secondary: deg(60) }, dome)!
 console.log(target.azimuth, target.altitude) // 120° and 65.74°, in radians
+
+// A German equatorial mount 0.3 m above the dome center with the tube 0.4 m off the axes, tube west of the pier.
+const pointed = { rightAscension: deg(70), declination: deg(-10), latitude: deg(-23.5), localSiderealTime: deg(100), side: 'WEST' } as const
+const followed = domeSlitForEquatorialMount(pointed, { radius: 2, northDisplacement: 0, eastDisplacement: 0, upDisplacement: 0.3, otaOffset: 0.4 })!
+console.log(followed.azimuth) // azimuth of the slit, in radians
 
 // Following: the shortest correction from 350° to 10° is +20°, and a move is needed only beyond the 2° tolerance.
 console.log(domeAzimuthError(deg(350), deg(10)), isDomeMoveRequired(deg(359), deg(0.5), deg(2))) // 20° in radians, and false
