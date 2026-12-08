@@ -1032,6 +1032,30 @@ describe('reserved operation scope', () => {
 		reservation.release()
 	})
 
+	test('leaves every preserved root of a reservation running through a drain', async () => {
+		const arbiter = new ResourceArbiter()
+		const coordinator = new OperationCoordinator(arbiter)
+		const reservation = reserve(arbiter, CAMERA, MOUNT)
+		const scope = coordinator.tokenScope(reservation.token)
+
+		const guiding = scope.start('guiderSession', [], waitForAbort)
+		const slaving = scope.start('domeSlaving', [{ key: MOUNT }], waitForAbort)
+		const capture = scope.start('capture', [{ key: CAMERA }], waitForAbort)
+
+		await coordinator.drainByReservationOwner(SESSION, 'aborted', [guiding.id, slaving.id])
+
+		expect(await capture.result).toMatchObject(failedOperationResult('aborted'))
+		expect(guiding.signal.aborted).toBeFalse()
+		expect(slaving.signal.aborted).toBeFalse()
+
+		await coordinator.cancelByReservationOwner(SESSION, 'aborted')
+
+		expect(await guiding.result).toMatchObject(failedOperationResult('aborted'))
+		expect(await slaving.result).toMatchObject(failedOperationResult('aborted'))
+
+		reservation.release()
+	})
+
 	test('leaves a reservation another caller cancelled for good closed after a drain', async () => {
 		const arbiter = new ResourceArbiter()
 		const coordinator = new OperationCoordinator(arbiter)
