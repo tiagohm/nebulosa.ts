@@ -4,7 +4,9 @@ import { type ReservationToken, type ResourceConflict, type ResourceKey, type Re
 // Operation lifetimes for device orchestration. An OperationCoordinator acquires resources atomically
 // through a ResourceArbiter, runs an executor inside a cancellable operation tree, unwinds nested scopes
 // and LIFO cleanups before releasing the lease, and resolves a total OperationResult that never rejects.
-// Expected failures are values of the OperationFailureReason union rather than exceptions.
+// Expected failures are values of the OperationFailureReason union rather than exceptions. A cleanup is
+// handed a restoring scope, so it can still command devices to put back what the operation changed once the
+// tree was aborted, also while its reservation is drained, and the lease is held until that work ended.
 
 // Expected operational terminal causes that callers can handle without exceptions.
 // - busy: a requested resource was leased, reserved, or unavailable at start.
@@ -68,8 +70,15 @@ export interface OperationContext extends OperationScope {
 	// Checks whether this scope or one of its ancestors holds the resource.
 	readonly owns: (resource: ResourceKey) => boolean
 	// Registers cleanup in LIFO order and returns an idempotent unregister function.
-	readonly onCleanup: (cleanup: () => void | Promise<void>) => VoidFunction
+	readonly onCleanup: (cleanup: OperationCleanup) => VoidFunction
 }
+
+// Cleanup step that quiesces or restores what an operation commanded, run once while the operation finalizes.
+// scope starts operations nested in the finalizing one although its tree was aborted: they acquire under the
+// tree's owner and reservation, which a non-terminal drain does not refuse to them or to their own nested
+// scopes, and the lease is released only once they ended. A reservation cancelled for good refuses them like any
+// other start, since its holder gave the devices up; a later cancellation of the operation aborts them.
+export type OperationCleanup = (scope: OperationScope) => void | Promise<void>
 
 // Public control and result surface for one top-level operation.
 export interface OperationHandle<T> {
@@ -88,16 +97,13 @@ export interface OperationHandle<T> {
 // Work invoked after acquisition that reports expected success or failure without routine exceptions.
 export type OperationExecutor<T> = (context: OperationContext) => OperationResult<T> | Promise<OperationResult<T>>
 
-// Cleanup step that may quiesce a device asynchronously.
-type Cleanup = () => void | Promise<void>
-
 // Internal terminal value preserving unexpected exceptions outside OperationResult.
 type Terminal<T> = { readonly result: OperationResult<T> } | { readonly error: unknown }
 
 // Distinct stack entry retained so each unregister function removes its own cleanup registration.
 interface CleanupRegistration {
 	// Cleanup callback invoked when this registration remains active at finalization.
-	readonly cleanup: Cleanup
+	readonly cleanup: OperationCleanup
 }
 
 // Mutable state retained until cleanup and lease release complete.
@@ -123,6 +129,8 @@ interface ActiveOperation<T> {
 	readonly completion: PromiseWithResolvers<void>
 	// Reservation this tree runs inside, retained on the root and inherited by every nested scope.
 	readonly token?: ReservationToken
+	// Whether a cleanup started this scope through its restoring scope, or it is nested inside one that did.
+	readonly restoring: boolean
 	// Atomic resource lease, absent only for busy operations.
 	lease?: ResourceLease
 	// First cancellation cause reported after the executor has stopped.
@@ -151,6 +159,9 @@ export class OperationCoordinator {
 	// the reservation. Weakly held so a token forgotten with its session does not stay here for the life of
 	// the process.
 	readonly #cancelledReservations = new WeakSet<ReservationToken>()
+	// Tokens closed for good by a terminal cancellation, a subset of the cancelled ones, which refuse even the
+	// restoring scopes of cleanups. Weakly held for the same reason.
+	readonly #abandonedReservations = new WeakSet<ReservationToken>()
 	// Token each reservation owner is currently running under, recorded when its scope is built so that a
 	// cancellation closes the reservation even when it has not started a single tree yet. Weakly held for the
 	// same reason.
@@ -187,8 +198,9 @@ export class OperationCoordinator {
 		})
 	}
 
-	// Opens one scope, nested when a parent is given, and runs its executor after atomic acquisition.
-	#start<T>(parent: ActiveOperation<unknown> | undefined, kind: string, resources: readonly ResourceRequest[], executor: OperationExecutor<T>, reservationToken?: ReservationToken): OperationHandle<T> {
+	// Opens one scope, nested when a parent is given, and runs its executor after atomic acquisition. cleanup marks
+	// a scope a cleanup of parent starts through its restoring scope, while parent finalizes.
+	#start<T>(parent: ActiveOperation<unknown> | undefined, kind: string, resources: readonly ResourceRequest[], executor: OperationExecutor<T>, reservationToken?: ReservationToken, cleanup = false): OperationHandle<T> {
 		const id = Bun.randomUUIDv7()
 		const controller = new AbortController()
 		const result = Promise.withResolvers<OperationResult<T>>()
@@ -205,7 +217,9 @@ export class OperationCoordinator {
 		// A cancelled scope must not gain new work: a nested scope owns a fresh controller, so it would not
 		// inherit the abort and would command devices the tree is about to release. A scope started after
 		// finalization began would also never be awaited by its parent.
-		if (parent !== undefined && (parent.terminalStarted || parent.controller.signal.aborted)) {
+		// A cleanup restores what its scope did after that scope stopped, so only one that already ended, whose lease
+		// is gone and whose completion nobody awaits any more, is refused.
+		if (parent !== undefined && (cleanup ? !this.#operations.has(parent.context.id) : parent.terminalStarted || parent.controller.signal.aborted)) {
 			return rejected(failedOperationResult(parent.cancelReason ?? 'aborted', 'parent operation is no longer running'))
 		}
 
@@ -213,11 +227,14 @@ export class OperationCoordinator {
 		// A nested scope commands the same devices as its tree, so it inherits the authorization of the root
 		// rather than taking one from the caller.
 		const token = root === undefined ? reservationToken : root.token
+		const restoring = cleanup || parent?.restoring === true
 
 		// Same rule one level up: a cancelled reservation must not gain new work either. A tree opened now
 		// commands devices under a token whose holder has already given them up, and nothing is left to wait
 		// for its cleanup — an executor that opened one and awaited it would hang the stop that cancelled it.
-		if (token !== undefined && this.#cancelledReservations.has(token)) {
+		// The restoring work of a cleanup is the exception while a drain closes the token: it runs inside the
+		// finalization that drain awaits, and the holder keeps the devices it puts back.
+		if (token !== undefined && this.#cancelledReservations.has(token) && !(restoring && !this.#abandonedReservations.has(token))) {
 			return rejected(failedOperationResult('aborted', 'reservation has been cancelled'))
 		}
 
@@ -230,7 +247,7 @@ export class OperationCoordinator {
 				const holder = holders.get(resource)?.at(-1)
 				return holder !== undefined && isSelfOrAncestor(holder, node)
 			},
-			onCleanup: (cleanup: Cleanup) => {
+			onCleanup: (cleanup: OperationCleanup) => {
 				// Registration loses to a cancellation that already began finalizing. An executor that starts
 				// physical work before registering its cleanup can hit this legitimately, so it is reported
 				// rather than thrown: the work it wanted to undo is now nobody's responsibility.
@@ -239,7 +256,7 @@ export class OperationCoordinator {
 					return () => {}
 				}
 
-				const registration = { cleanup }
+				const registration: CleanupRegistration = { cleanup }
 				operation.cleanups.push(registration)
 				let registered = true
 
@@ -264,6 +281,7 @@ export class OperationCoordinator {
 			context,
 			parent,
 			token,
+			restoring,
 			children: new Set(),
 			holders: new Map(),
 			controller,
@@ -425,6 +443,12 @@ export class OperationCoordinator {
 			}
 		}
 
+		// Given up for good, the reservation refuses the restoring work of the cleanups too.
+		if (terminal) {
+			if (token !== undefined) this.#abandonedReservations.add(token)
+			for (const operation of snapshot) if (operation.token !== undefined) this.#abandonedReservations.add(operation.token)
+		}
+
 		// The preserved root is excluded from the cancellation only, never from the closing above: its token is
 		// the reservation's, and leaving it open during the drain would readmit the trees the snapshot is meant
 		// to be complete against.
@@ -491,7 +515,8 @@ export class OperationCoordinator {
 		}
 	}
 
-	// Runs cleanup exactly once in reverse order, releases the lease, and settles the result.
+	// Runs cleanup exactly once in reverse order, each with the restoring scope of the operation, awaits the
+	// operations those cleanups started, releases the lease, and settles the result.
 	async #finalize<T>(operation: ActiveOperation<T>, terminal: Terminal<T>) {
 		if (operation.terminalStarted) return operation.completion.promise
 
@@ -513,15 +538,22 @@ export class OperationCoordinator {
 
 		operation.cleanupStarted = true
 		const cleanupErrors: unknown[] = []
+		const node = operation as ActiveOperation<unknown>
+		const restoring: OperationScope = Object.freeze({
+			start: <R>(kind: string, resources: readonly ResourceRequest[], executor: OperationExecutor<R>) => this.#start(node, kind, resources, executor, undefined, true),
+		})
 
 		try {
 			for (let i = operation.cleanups.length - 1; i >= 0; i--) {
 				try {
-					await operation.cleanups[i].cleanup()
+					await operation.cleanups[i].cleanup(restoring)
 				} catch (error) {
 					cleanupErrors.push(error)
 				}
 			}
+
+			// A cleanup that did not await what it started still finishes before the devices are released.
+			if (operation.children.size > 0) await Promise.all(operation.children.values().map((child) => child.completion.promise))
 		} finally {
 			this.#releaseHolders(operation)
 			operation.lease?.release()

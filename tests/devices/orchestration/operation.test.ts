@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from 'bun:test'
 import { type Camera, type Mount, DEFAULT_CAMERA, DEFAULT_MOUNT } from '../../../src/devices/indi/device'
-import { failedOperationResult, OperationCoordinator, successfulOperationResult, type OperationContext, type OperationResult } from '../../../src/devices/orchestration/operation'
+import { failedOperationResult, OperationCoordinator, successfulOperationResult, type OperationContext, type OperationResult, type OperationScope } from '../../../src/devices/orchestration/operation'
 import { ResourceArbiter, resourceKey, type ResourceKey, type ResourceReservationOwner } from '../../../src/devices/orchestration/resource'
 
 const CAMERA = 'client:camera:camera-1'
@@ -716,6 +716,82 @@ describe('operation coordinator', () => {
 	})
 })
 
+describe('restoring scope of a cleanup', () => {
+	test('starts work after the tree was aborted and keeps the lease until it ended', async () => {
+		const coordinator = new OperationCoordinator(new ResourceArbiter())
+		const restoring = Promise.withResolvers<void>()
+		const release = Promise.withResolvers<void>()
+
+		const capture = coordinator.start('capture', [{ key: CAMERA }], (context) => {
+			context.onCleanup((scope) => {
+				// Left unawaited on purpose: the finalization still waits for it before releasing the camera.
+				void scope.start('restore', [{ key: CAMERA }], async (restore) => {
+					expect(restore.owns(CAMERA)).toBeTrue()
+					restoring.resolve()
+					await release.promise
+					return successfulOperationResult(undefined)
+				}).result
+			})
+
+			return waitForAbort(context)
+		})
+
+		const cancelled = capture.cancel()
+		await restoring.promise
+
+		const manual = coordinator.start('manual', [{ key: CAMERA }], () => successfulOperationResult(undefined))
+		expect(await manual.result).toMatchObject(failedOperationResult('busy'))
+
+		release.resolve()
+		await cancelled
+
+		expect(await capture.result).toMatchObject(failedOperationResult('aborted'))
+		expect(await coordinator.start('manual', [{ key: CAMERA }], () => successfulOperationResult(undefined)).result).toEqual(successfulOperationResult(undefined))
+	})
+
+	test('is aborted by a later cancellation of the operation', async () => {
+		const coordinator = new OperationCoordinator(new ResourceArbiter())
+		const restoring = Promise.withResolvers<void>()
+		const restored = Promise.withResolvers<OperationResult<unknown>>()
+
+		const capture = coordinator.start('capture', [{ key: CAMERA }], (context) => {
+			context.onCleanup(async (scope) => {
+				restored.resolve(
+					await scope.start('restore', [{ key: CAMERA }], (restore) => {
+						restoring.resolve()
+						return waitForAbort(restore)
+					}).result,
+				)
+			})
+
+			return waitForAbort(context)
+		})
+
+		const first = capture.cancel()
+		await restoring.promise
+		await coordinator.cancelByResource(CAMERA, 'disconnected')
+		await first
+
+		expect(await restored.promise).toMatchObject(failedOperationResult('aborted'))
+	})
+
+	test('refuses work once the operation ended', async () => {
+		const coordinator = new OperationCoordinator(new ResourceArbiter())
+		let kept: OperationScope | undefined
+
+		const capture = coordinator.start('capture', [{ key: CAMERA }], (context) => {
+			context.onCleanup((scope) => {
+				kept = scope
+			})
+
+			return successfulOperationResult(undefined)
+		})
+
+		expect(await capture.result).toEqual(successfulOperationResult(undefined))
+		expect(await kept!.start('late', [{ key: CAMERA }], () => successfulOperationResult(undefined)).result).toMatchObject(failedOperationResult('aborted', 'parent operation is no longer running'))
+	})
+})
+
 describe('reserved operation scope', () => {
 	const SESSION: ResourceReservationOwner = { id: 'session-1', kind: 'sequencer' }
 
@@ -879,6 +955,56 @@ describe('reserved operation scope', () => {
 		reservation.release()
 
 		expect(arbiter.availability(CAMERA)).toBe('available')
+	})
+
+	test('lets a cleanup restore through its own scope while the reservation is drained, before the drain ends', async () => {
+		const arbiter = new ResourceArbiter()
+		const coordinator = new OperationCoordinator(arbiter)
+		const reservation = reserve(arbiter, CAMERA, MOUNT)
+		const scope = coordinator.reservedScope(reservation)
+		const restored: string[] = []
+
+		const capture = scope.start('capture', [{ key: CAMERA }], (context) => {
+			context.onCleanup(async (restoring) => {
+				const parked = restoring.start('park', [{ key: MOUNT }], async (park) => {
+					const nested = park.start('stopTracking', [{ key: MOUNT }], () => successfulOperationResult(undefined))
+					restored.push(`nested:${(await nested.result).ok}`)
+					return successfulOperationResult(undefined)
+				})
+				restored.push(`park:${(await parked.result).ok}`)
+			})
+
+			return waitForAbort(context)
+		})
+
+		await coordinator.drainByReservationOwner(SESSION, 'aborted')
+
+		expect(restored).toEqual(['nested:true', 'park:true'])
+		expect(await capture.result).toMatchObject(failedOperationResult('aborted'))
+
+		reservation.release()
+	})
+
+	test('refuses the restoring scope of a cleanup once the reservation was cancelled for good', async () => {
+		const arbiter = new ResourceArbiter()
+		const coordinator = new OperationCoordinator(arbiter)
+		const reservation = reserve(arbiter, CAMERA, MOUNT)
+		const scope = coordinator.reservedScope(reservation)
+		const restored = Promise.withResolvers<OperationResult<unknown>>()
+
+		scope.start('capture', [{ key: CAMERA }], (context) => {
+			context.onCleanup(async (restoring) => {
+				restored.resolve(await restoring.start('park', [{ key: MOUNT }], () => successfulOperationResult(undefined)).result)
+			})
+
+			return waitForAbort(context)
+		})
+
+		await coordinator.cancelByReservationOwner(SESSION, 'aborted')
+
+		expect(await restored.promise).toEqual(failedOperationResult('aborted', 'reservation has been cancelled'))
+
+		reservation.release()
 	})
 
 	test('leaves the preserved root of a reservation running through a drain', async () => {
