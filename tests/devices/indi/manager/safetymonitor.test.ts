@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test'
-import { DeviceInterfaceType, type SafetyMonitor } from '../../../../src/devices/indi/device'
+import { DEFAULT_SAFETY_MONITOR, DEFAULT_THERMOMETER, DEFAULT_WEATHER, DeviceInterfaceType, isSafetyJudge, isSafetyMonitor, type SafetyMonitor } from '../../../../src/devices/indi/device'
 import { CameraManager } from '../../../../src/devices/indi/manager/camera'
 import type { DeviceHandler } from '../../../../src/devices/indi/manager/device'
 import { SafetyMonitorManager } from '../../../../src/devices/indi/manager/safetymonitor'
+import { WeatherManager } from '../../../../src/devices/indi/manager/weather'
 import type { DefLightVector, DefSwitchVector, SetLightVector } from '../../../../src/devices/indi/types'
 import { client, createRecordingClient, defSwitch, driverInfo } from './util'
 
@@ -34,6 +35,7 @@ for (const clientType of ['INDI', 'ALPACA'] as const) {
 		const safety = manager.get(testClient, 'Safety')!
 		expect(safety).toBeDefined()
 		expect(safety.connected).toBeFalse()
+		expect(safety.hasSafety).toBeFalse()
 		expect(safety.safe).toBeFalse()
 
 		manager.connect(safety)
@@ -41,12 +43,15 @@ for (const clientType of ['INDI', 'ALPACA'] as const) {
 
 		manager.switchVector(testClient, connection('Safety', true), 'setSwitchVector')
 		expect(safety.connected).toBeTrue()
+		expect(safety.hasSafety).toBeFalse()
 		manager.lightVector(testClient, safetyStatus('Safety', 'Ok'), 'defLightVector')
+		expect(safety.hasSafety).toBeTrue()
 		expect(safety.safe).toBeTrue()
 
 		manager.switchVector(testClient, connection('Safety', false), 'setSwitchVector')
 		manager.delProperty(testClient, { device: 'Safety', name: 'SAFETY_STATUS' })
 		expect(manager.get(testClient, 'Safety')).toBe(safety)
+		expect(safety.hasSafety).toBeFalse()
 		expect(safety.safe).toBeFalse()
 
 		manager.connect(safety)
@@ -158,4 +163,26 @@ test('creates a proxy without replacing parent interfaces', () => {
 	expect(camera).not.toContainKey('safe')
 
 	expect(cameraUpdated).toBe(0)
+})
+
+test('a proxy keeps its own judgement apart from a weather station that judges its readings', () => {
+	const weatherManager = new WeatherManager()
+	weatherManager.textVector(client, driverInfo('Station', DeviceInterfaceType.WEATHER), 'defTextVector')
+	const station = weatherManager.get(client, 'Station')!
+	const manager = new SafetyMonitorManager(weatherManager)
+
+	manager.lightVector(client, safetyStatus('Station', 'Ok'), 'defLightVector')
+	const safety = manager.get(client, 'Station')!
+	expect(safety.hasSafety).toBeTrue()
+	expect(safety.safe).toBeTrue()
+	expect(station.hasSafety).toBeFalse()
+	expect(station.safe).toBeFalse()
+})
+
+test('tells a safety monitor from a weather station that judges safety', () => {
+	expect(isSafetyMonitor(DEFAULT_SAFETY_MONITOR)).toBeTrue()
+	expect(isSafetyMonitor(DEFAULT_WEATHER)).toBeFalse()
+	expect(isSafetyJudge(DEFAULT_SAFETY_MONITOR)).toBeTrue()
+	expect(isSafetyJudge(DEFAULT_WEATHER)).toBeTrue()
+	expect(isSafetyJudge(DEFAULT_THERMOMETER)).toBeFalse()
 })

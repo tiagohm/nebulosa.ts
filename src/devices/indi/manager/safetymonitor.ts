@@ -40,9 +40,10 @@ interface StandaloneGrace {
 // a safety-monitor proxy; a native INDI standalone is created only for an AUXILIARY driver. Since an INDI driver
 // defines SAFETY_STATUS only once connected, a disconnected AUXILIARY driver is kept as a candidate that can be
 // connected; once connected, one that does not define SAFETY_STATUS within the standalone grace is withdrawn, and
-// comes back only if it later publishes SAFETY_STATUS. Alpaca standalones are always safety monitors. A proxy keeps
-// its `safe` to itself, so it never writes or notifies the field of a primary device that has one of its own, such as
-// the safety judgement a weather station derives from WEATHER_STATUS.
+// comes back only if it later publishes SAFETY_STATUS. Alpaca standalones are always safety monitors. hasSafety is true
+// while SAFETY_STATUS is defined, and resets with safe once it is deleted. A proxy keeps its `safe` and `hasSafety` to
+// itself, so it never writes or notifies the fields of a primary device that has its own, such as the safety judgement
+// a weather station derives from WEATHER_STATUS.
 export class SafetyMonitorManager extends DeviceManager<SafetyMonitor> {
 	// Discovery state is isolated by client and released when that client closes.
 	readonly #pendingByClient = new WeakMap<Client, Map<string, PendingSafetyMonitor>>()
@@ -107,7 +108,8 @@ export class SafetyMonitorManager extends DeviceManager<SafetyMonitor> {
 			if (pending.safetyStatus === undefined) return undefined
 
 			const id = makeDeviceId(client, 'safetyMonitor', parent.name)
-			device = proxyDevice(parent, id, 'safetyMonitor', ['safe']) as SubDevice<SafetyMonitor, Device>
+			device = proxyDevice(parent, id, 'safetyMonitor', ['safe', 'hasSafety']) as SubDevice<SafetyMonitor, Device>
+			device.hasSafety = true
 			device.safe = pending.safetyStatus.state === 'Ok'
 			this.add(device, client)
 			return device
@@ -116,7 +118,8 @@ export class SafetyMonitorManager extends DeviceManager<SafetyMonitor> {
 		if (!this.#canCreateStandalone(client, pending)) return undefined
 
 		const standalone = makeDevice(DEFAULT_SAFETY_MONITOR, client, name, pending.driverInfo?.elements)
-		standalone.safe = pending.safetyStatus?.state === 'Ok'
+		standalone.hasSafety = pending.safetyStatus !== undefined
+		standalone.safe = standalone.hasSafety && pending.safetyStatus?.state === 'Ok'
 		this.add(standalone, client)
 		return standalone
 	}
@@ -194,6 +197,11 @@ export class SafetyMonitorManager extends DeviceManager<SafetyMonitor> {
 		if (device === undefined) return
 		this.#cancelGrace(device)
 
+		if (!device.hasSafety) {
+			device.hasSafety = true
+			this.updated(device, 'hasSafety', message.state)
+		}
+
 		if (message.state !== undefined) {
 			const safe = message.state === 'Ok'
 
@@ -215,7 +223,9 @@ export class SafetyMonitorManager extends DeviceManager<SafetyMonitor> {
 
 		if (device !== undefined) {
 			if (!message.name) this.#cancelGrace(device)
+			device.hasSafety = false
 			device.safe = false
+			this.updated(device, 'hasSafety', 'Idle')
 			this.updated(device, 'safe', 'Idle')
 
 			if (message.name && device.parentId === undefined) super.delProperty(client, message)

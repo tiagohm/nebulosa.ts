@@ -2532,7 +2532,8 @@ function hasIsSafe(item: AlpacaStateItem) {
 }
 
 // SafetyMonitor wrapper exposing the read-only Alpaca IsSafe property as the standard INDI
-// SAFETY_STATUS LightVector. Unknown state is fail-closed until the first successful poll.
+// SAFETY_STATUS LightVector. The light is defined only once IsSafe was first read after connecting, so the
+// monitor has no judgement (hasSafety false, reading unsafe) until then, and is deleted on disconnect.
 class AlpacaSafetyMonitor extends AlpacaDevice {
 	readonly #safetyStatus = makeLightVector('', 'SAFETY_STATUS', 'Safety', MAIN_CONTROL, ['SAFETY', 'Safety', 'Idle'])
 
@@ -2551,13 +2552,10 @@ class AlpacaSafetyMonitor extends AlpacaDevice {
 		this.api = api
 	}
 
-	// Defines a fail-closed LightVector whenever the Alpaca device becomes connected.
+	// Forgets the last reading whenever the Alpaca device becomes connected; the light is defined on the first read.
 	protected onConnect() {
 		super.onConnect()
 		this.state.IsSafe = undefined
-		this.#safetyStatus.state = 'Idle'
-		this.#safetyStatus.elements.SAFETY.value = 'Idle'
-		this.sendDefProperty(this.#safetyStatus)
 	}
 
 	// Clears cached safety state before the base removes all published properties.
@@ -2583,6 +2581,15 @@ class AlpacaSafetyMonitor extends AlpacaDevice {
 		if (isSafe === undefined) return false
 
 		const state = isSafe ? 'Ok' : 'Alert'
+
+		// The first reading after connecting defines the light with it; later ones only update it.
+		if (!this.properties.has(this.#safetyStatus)) {
+			this.#safetyStatus.state = state
+			this.#safetyStatus.elements.SAFETY.value = state
+			this.sendDefProperty(this.#safetyStatus)
+			return true
+		}
+
 		let updated = this.updatePropertyState(this.#safetyStatus, state)
 		updated = this.updatePropertyValue(this.#safetyStatus, 'SAFETY', state) || updated
 		if (updated) this.sendSetProperty(this.#safetyStatus)

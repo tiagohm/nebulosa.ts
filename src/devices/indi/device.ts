@@ -158,11 +158,21 @@ export interface Thermometer extends Device {
 	temperature: number
 }
 
-// Safety-monitoring capability. Unknown, disconnected, warning and alert states are represented as
-// false; only an explicit safe status is true.
-export interface SafetyMonitor extends Device {
-	readonly type: DeviceType
+// Safety-judging capability: a device that judges whether the observatory may stay open, such as a safety
+// monitor (SAFETY_STATUS, Alpaca IsSafe) or a weather station that judges its own readings (WEATHER_STATUS).
+// The judgement is fail-closed: `safe` is true only while the device judges and its judgement is Ok, and
+// unknown, disconnected, warning and alert states read false.
+export interface SafetyJudge extends Device {
+	// Whether the device currently publishes a judgement; false before its first one and once it is withdrawn.
+	hasSafety: boolean
+	// Whether the judgement is Ok; always false without hasSafety.
 	safe: boolean
+}
+
+// Safety monitor: the SAFETY_STATUS light of an INDI driver, a standalone or the proxy of the primary device
+// that publishes it, or an Alpaca SafetyMonitor. Its hasSafety says whether that judgement is published now.
+export interface SafetyMonitor extends SafetyJudge {
+	readonly type: DeviceType
 }
 
 // Camera device: cooling, frame format/type, subframe, binning, gain/offset, exposure, plus the guide
@@ -431,7 +441,7 @@ export type WeatherSensor = 'cloudCover' | 'dewPoint' | 'humidity' | 'pressure' 
 // the backend does not provide that sensor, never that its value is zero or NaN. Ambient temperature is
 // carried by the Thermometer capability instead, gated by `hasThermometer`. Each field documents its own
 // unit; readings are whatever the station measured, never clamped to the driver's alarm thresholds.
-export interface Weather extends Device, Thermometer {
+export interface Weather extends Device, Thermometer, SafetyJudge {
 	readonly type: 'weather'
 
 	// Backend averaging window in hours; 0 means an instantaneous reading. Absent when the backend has
@@ -444,9 +454,8 @@ export interface Weather extends Device, Thermometer {
 	// Whether the driver judges its critical sensors against its own safe ranges (INDI WEATHER_STATUS). Always
 	// false on Alpaca, whose ObservingConditions has no such judgement.
 	hasSafety: boolean
-	// Whether the driver judges every critical sensor safe: true only while WEATHER_STATUS is Ok, false for a
-	// warning, an alert, an unknown state, or without hasSafety. The driver keeps its last judgement when a
-	// hardware read fails, so the freshness of the readings still has to be checked.
+	// Whether WEATHER_STATUS is Ok (see SafetyJudge). The driver keeps its last judgement when a hardware read
+	// fails, so the freshness of the readings (WeatherManager.lastElapsedSince) still has to be checked.
 	safe: boolean
 
 	// Fraction of the sky covered by cloud, percent in [0, 100].
@@ -862,6 +871,7 @@ export const DEFAULT_SAFETY_MONITOR: SafetyMonitor = {
 	connected: false,
 	driver: structuredClone(DEFAULT_DRIVER_INFO),
 	client: structuredClone(DEFAULT_CLIENT_INFO),
+	hasSafety: false,
 	safe: false,
 }
 
@@ -943,9 +953,16 @@ export function isThermometer(device: Device): device is Thermometer {
 	return 'hasThermometer' in device && device.hasThermometer !== undefined
 }
 
-// Whether a device exposes the safety-monitoring capability.
+// Whether a device is a safety monitor, standalone or the proxy of the primary device that publishes SAFETY_STATUS.
+// A weather station also judges safety, but through the SafetyJudge capability, not as a safety monitor.
 export function isSafetyMonitor(device: Device): device is SafetyMonitor {
-	return device.type === 'safetyMonitor' || ('safe' in device && device.safe !== undefined)
+	return device.type === 'safetyMonitor'
+}
+
+// Whether a device exposes the safety-judging capability, a safety monitor or a weather station. A safety monitor
+// proxy is matched by its type, since its own fields are not visible to `in` through the proxy of its primary device.
+export function isSafetyJudge(device: Device): device is SafetyJudge {
+	return device.type === 'safetyMonitor' || ('hasSafety' in device && device.hasSafety !== undefined)
 }
 
 export function isGuideOutput(device: Device): device is GuideOutput {
