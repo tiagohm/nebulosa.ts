@@ -45,12 +45,43 @@ describe('weather thresholds', () => {
 		const bus = new TestBus()
 		const alarms = new WeatherAlarms(bus, DEFAULT_WEATHER_SIMULATOR_CONFIG)
 
-		alarms.evaluate(DEFAULT_WEATHER_SIMULATOR_CONFIG.readings)
-		expect(bus.take()).toEqual(['WEATHER_STATUS'])
+		// The power-up readings are already judged.
 		alarms.evaluate(DEFAULT_WEATHER_SIMULATOR_CONFIG.readings)
 		expect(bus.take()).toEqual([])
 		alarms.evaluate({ ...DEFAULT_WEATHER_SIMULATOR_CONFIG.readings, WEATHER_CLOUD_COVER: 25 })
+		expect(bus.take()).toEqual(['WEATHER_STATUS', 'SAFETY_STATUS'])
+		// A light moving while the worst state stays Busy leaves the safety light alone.
+		alarms.evaluate({ ...DEFAULT_WEATHER_SIMULATOR_CONFIG.readings, WEATHER_CLOUD_COVER: 25, WEATHER_WIND_SPEED: 9 })
 		expect(bus.take()).toEqual(['WEATHER_STATUS'])
+	})
+
+	test('publish the worst state of the critical sensors as the safety light', () => {
+		const alarms = new WeatherAlarms(new TestBus(), DEFAULT_WEATHER_SIMULATOR_CONFIG)
+		const safety = alarms.properties[1]
+
+		expect(safety.name).toBe('SAFETY_STATUS')
+		expect(safety.state).toBe('Ok')
+		expect(safety.elements.SAFETY.value).toBe('Ok')
+		alarms.evaluate({ ...DEFAULT_WEATHER_SIMULATOR_CONFIG.readings, WEATHER_HUMIDITY: 87 })
+		expect(safety.state).toBe('Busy')
+		alarms.evaluate({ ...DEFAULT_WEATHER_SIMULATOR_CONFIG.readings, WEATHER_HUMIDITY: 87, WEATHER_RAIN_HOUR: 0.5 })
+		expect(safety.state).toBe('Alert')
+		expect(safety.elements.SAFETY.value).toBe('Alert')
+		alarms.evaluate(DEFAULT_WEATHER_SIMULATOR_CONFIG.readings)
+		expect(safety.state).toBe('Ok')
+	})
+
+	test('judge the power-up readings', () => {
+		const alarms = new WeatherAlarms(new TestBus(), weatherSimulatorConfig({ readings: { WEATHER_RAIN_HOUR: 1 } }))
+		expect(alarms.properties[0].elements.WEATHER_RAIN_HOUR.value).toBe('Alert')
+		expect(alarms.properties[0].state).toBe('Alert')
+		expect(alarms.properties[1].state).toBe('Alert')
+	})
+
+	test('read safe without critical sensors', () => {
+		const alarms = new WeatherAlarms(new TestBus(), { ...DEFAULT_WEATHER_SIMULATOR_CONFIG, thresholds: {} })
+		expect(alarms.properties[1].state).toBe('Ok')
+		expect(alarms.evaluate(DEFAULT_WEATHER_SIMULATOR_CONFIG.readings)).toBe('Ok')
 	})
 })
 

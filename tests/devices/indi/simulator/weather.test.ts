@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { DEG2RAD } from '../../../../src/core/constants'
 import { IndiClientHandlerSet } from '../../../../src/devices/indi/client'
+import { SafetyMonitorManager } from '../../../../src/devices/indi/manager/safetymonitor'
 import { WeatherManager } from '../../../../src/devices/indi/manager/weather'
 import type { IndiProperty } from '../../../../src/devices/indi/properties'
 import { ClientSimulator } from '../../../../src/devices/indi/simulator/client'
@@ -16,10 +17,12 @@ function permissionOf(property: IndiProperty) {
 function setup(name: string = 'Weather Simulator') {
 	const handler = new IndiClientHandlerSet()
 	const manager = new WeatherManager()
+	const safety = new SafetyMonitorManager(manager)
 	handler.add(manager)
+	handler.add(safety)
 	const client = new ClientSimulator('weather', handler)
 	const simulator = new WeatherSimulator(name, client)
-	return { handler, manager, client, simulator }
+	return { handler, manager, safety, client, simulator }
 }
 
 describe('weather simulator', () => {
@@ -43,7 +46,7 @@ describe('weather simulator', () => {
 		client[Symbol.dispose]()
 	})
 
-	test('publishes every sensor on connect and never defines SAFETY_STATUS', async () => {
+	test('publishes every sensor and the status lights on connect', async () => {
 		const { manager, client, simulator } = setup()
 
 		simulator.connect()
@@ -67,7 +70,7 @@ describe('weather simulator', () => {
 		expect(weather.updatePeriod?.value).toBe(60)
 
 		const properties = manager.properties.get(weather)!
-		expect(properties.SAFETY_STATUS).toBeUndefined()
+		expect(properties.SAFETY_STATUS.type).toBe('LIGHT')
 		expect(properties.WEATHER_STATUS.type).toBe('LIGHT')
 		expect(permissionOf(properties.WEATHER_PARAMETERS)).toBe('ro')
 		expect(permissionOf(properties.SIMULATOR_WEATHER)).toBe('rw')
@@ -297,6 +300,42 @@ describe('weather simulator', () => {
 		expect(configStates).toEqual(['Busy'])
 		await waitUntil(() => configStates.at(-1) === 'Alert')
 		expect(configStates).toEqual(['Busy', 'Alert'])
+	})
+
+	test('is a safety monitor that reads safe only while every critical sensor is Ok', async () => {
+		const { manager, safety, client, simulator } = setup()
+
+		// No SAFETY_STATUS before the connection, so no safety monitor either.
+		await waitUntil(() => manager.has(client, simulator.name))
+		expect(safety.get(client, simulator.name)).toBeUndefined()
+
+		simulator.connect()
+		await waitUntil(() => safety.get(client, simulator.name)?.safe === true)
+
+		const weather = manager.get(client, simulator.name)!
+		const monitor = safety.get(client, simulator.name)!
+		expect(monitor.parentId).toBe(weather.id)
+
+		// A warning is not safe.
+		simulator.setParameter('WEATHER_HUMIDITY', 87)
+		await waitUntil(() => !monitor.safe)
+
+		simulator.setParameter('WEATHER_HUMIDITY', 52)
+		await waitUntil(() => monitor.safe)
+
+		simulator.setParameter('WEATHER_RAIN_HOUR', 0.5)
+		await waitUntil(() => !monitor.safe)
+
+		simulator.setParameter('WEATHER_RAIN_HOUR', 0)
+		await waitUntil(() => monitor.safe)
+
+		// Disconnecting deletes SAFETY_STATUS, which fails closed.
+		simulator.disconnect()
+		await waitUntil(() => !weather.connected)
+		expect(monitor.safe).toBeFalse()
+
+		simulator.dispose()
+		client[Symbol.dispose]()
 	})
 
 	test('removes every property on disconnect and the device on dispose', async () => {

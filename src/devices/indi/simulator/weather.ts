@@ -17,7 +17,8 @@ export interface WeatherSimulatorOptions extends BoardSimulatorOptions {
 
 // Simulated INDI weather driver whose read-only WEATHER_PARAMETERS mirror the writable simulator-only
 // SIMULATOR_WEATHER, re-read every update period and judged against the safe ranges of the critical
-// sensors in WEATHER_STATUS. It never defines SAFETY_STATUS.
+// sensors in WEATHER_STATUS, whose worst state is the aggregate SAFETY_STATUS, as the INDI Weather interface
+// publishes it.
 export class WeatherSimulator extends BoardSimulator {
 	readonly type = 'weather'
 
