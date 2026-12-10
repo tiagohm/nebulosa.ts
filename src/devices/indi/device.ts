@@ -441,6 +441,14 @@ export interface Weather extends Device, Thermometer {
 	// INDI driver re-read period (WEATHER_UPDATE/PERIOD) in seconds. Absent on Alpaca.
 	readonly updatePeriod?: MinMaxValueProperty
 
+	// Whether the driver judges its critical sensors against its own safe ranges (INDI WEATHER_STATUS). Always
+	// false on Alpaca, whose ObservingConditions has no such judgement.
+	hasSafety: boolean
+	// Whether the driver judges every critical sensor safe: true only while WEATHER_STATUS is Ok, false for a
+	// warning, an alert, an unknown state, or without hasSafety. The driver keeps its last judgement when a
+	// hardware read fails, so the freshness of the readings still has to be checked.
+	safe: boolean
+
 	// Fraction of the sky covered by cloud, percent in [0, 100].
 	cloudCover?: number
 	// Temperature at which the ambient air would saturate, degrees Celsius. Never above `temperature`,
@@ -827,6 +835,8 @@ export const DEFAULT_WEATHER: Weather = {
 	client: structuredClone(DEFAULT_CLIENT_INFO),
 	hasThermometer: false,
 	temperature: 0,
+	hasSafety: false,
+	safe: false,
 }
 
 export const DEFAULT_THERMOMETER: Thermometer = {

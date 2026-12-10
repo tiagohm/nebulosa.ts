@@ -1,4 +1,4 @@
-import { CLIENT, type Client, DEFAULT_SAFETY_MONITOR, type Device, DeviceInterfaceType, isInterfaceType, isSafetyMonitor, isSubDevice, type SafetyMonitor, type SubDevice } from '../device'
+import { CLIENT, type Client, DEFAULT_SAFETY_MONITOR, type Device, DeviceInterfaceType, isInterfaceType, type SafetyMonitor, type SubDevice } from '../device'
 import type { IndiPropertyRegistry } from '../properties'
 import type { DefLightVector, DefSwitchVector, DefTextVector, DelProperty, SetLightVector, SetSwitchVector, SetTextVector } from '../types'
 import { DeviceManager, type DeviceProvider, makeDevice, makeDeviceId, proxyDevice } from './device'
@@ -40,7 +40,9 @@ interface StandaloneGrace {
 // a safety-monitor proxy; a native INDI standalone is created only for an AUXILIARY driver. Since an INDI driver
 // defines SAFETY_STATUS only once connected, a disconnected AUXILIARY driver is kept as a candidate that can be
 // connected; once connected, one that does not define SAFETY_STATUS within the standalone grace is withdrawn, and
-// comes back only if it later publishes SAFETY_STATUS. Alpaca standalones are always safety monitors.
+// comes back only if it later publishes SAFETY_STATUS. Alpaca standalones are always safety monitors. A proxy keeps
+// its `safe` to itself, so it never writes or notifies the field of a primary device that has one of its own, such as
+// the safety judgement a weather station derives from WEATHER_STATUS.
 export class SafetyMonitorManager extends DeviceManager<SafetyMonitor> {
 	// Discovery state is isolated by client and released when that client closes.
 	readonly #pendingByClient = new WeakMap<Client, Map<string, PendingSafetyMonitor>>()
@@ -105,7 +107,7 @@ export class SafetyMonitorManager extends DeviceManager<SafetyMonitor> {
 			if (pending.safetyStatus === undefined) return undefined
 
 			const id = makeDeviceId(client, 'safetyMonitor', parent.name)
-			device = proxyDevice(parent, id, 'safetyMonitor') as SubDevice<SafetyMonitor, Device>
+			device = proxyDevice(parent, id, 'safetyMonitor', ['safe']) as SubDevice<SafetyMonitor, Device>
 			device.safe = pending.safetyStatus.state === 'Ok'
 			this.add(device, client)
 			return device
@@ -198,10 +200,6 @@ export class SafetyMonitorManager extends DeviceManager<SafetyMonitor> {
 			if (device.safe !== safe) {
 				device.safe = safe
 				this.updated(device, 'safe', message.state)
-
-				if (isSubDevice<SafetyMonitor>(device) && isSafetyMonitor(device.parent)) {
-					this.updated(device.parent, 'safe', message.state)
-				}
 			}
 		}
 	}
@@ -219,10 +217,6 @@ export class SafetyMonitorManager extends DeviceManager<SafetyMonitor> {
 			if (!message.name) this.#cancelGrace(device)
 			device.safe = false
 			this.updated(device, 'safe', 'Idle')
-
-			if (isSubDevice<SafetyMonitor>(device) && isSafetyMonitor(device.parent)) {
-				this.updated(device.parent, 'safe', 'Idle')
-			}
 
 			if (message.name && device.parentId === undefined) super.delProperty(client, message)
 			else super.delProperty(client, message.name ? { ...message, name: undefined } : message)

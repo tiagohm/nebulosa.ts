@@ -302,6 +302,29 @@ describe('weather simulator', () => {
 		expect(configStates).toEqual(['Busy', 'Alert'])
 	})
 
+	test('judges the critical sensors in the weather status', async () => {
+		const { manager, client, simulator } = setup()
+
+		simulator.connect()
+		await waitUntil(() => manager.get(client, simulator.name)?.safe === true)
+
+		const weather = manager.get(client, simulator.name)!
+		expect(weather.hasSafety).toBeTrue()
+
+		simulator.setParameter('WEATHER_WIND_SPEED', 9)
+		await waitUntil(() => !weather.safe)
+		simulator.setParameter('WEATHER_WIND_SPEED', 2.6)
+		await waitUntil(() => weather.safe)
+
+		simulator.disconnect()
+		await waitUntil(() => !weather.connected)
+		expect(weather.hasSafety).toBeFalse()
+		expect(weather.safe).toBeFalse()
+
+		simulator.dispose()
+		client[Symbol.dispose]()
+	})
+
 	test('is a safety monitor that reads safe only while every critical sensor is Ok', async () => {
 		const { manager, safety, client, simulator } = setup()
 

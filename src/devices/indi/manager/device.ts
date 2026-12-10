@@ -456,9 +456,12 @@ export function makeDevice<D extends Device>(model: D, client: Client, name: str
 
 // Wraps a parent device in a proxy presenting a distinct id/type and a `parent`/`parentId` link, so a
 // sub-interface (e.g. a guide output of a mount) appears as its own device while sharing the parent's
-// fields. parentId is made enumerable so it survives Object.keys()/JSON.stringify.
-export function proxyDevice<D extends Device>(parent: D, id: string, type: DeviceType) {
+// fields. parentId is made enumerable so it survives Object.keys()/JSON.stringify. A field the parent does
+// not have is kept by the proxy, and so is every field named in `own` even when the parent has one of the
+// same name, such as the `safe` of the safety status of a weather station, whose own `safe` means another thing.
+export function proxyDevice<D extends Device>(parent: D, id: string, type: DeviceType, own: readonly PropertyKey[] = []) {
 	const current = Object.create(null)
+	const owned = new Set(own)
 
 	return new Proxy(parent, {
 		get(target, prop) {
@@ -470,7 +473,7 @@ export function proxyDevice<D extends Device>(parent: D, id: string, type: Devic
 			return Reflect.get(target, prop)
 		},
 		set(target, p, newValue, receiver) {
-			if (Reflect.has(target, p)) {
+			if (!owned.has(p) && Reflect.has(target, p)) {
 				return Reflect.set(target, p, newValue, receiver)
 			} else {
 				current[p] = newValue
@@ -479,14 +482,14 @@ export function proxyDevice<D extends Device>(parent: D, id: string, type: Devic
 		},
 		deleteProperty(target, p) {
 			if (p in current) delete current[p]
-			return Reflect.deleteProperty(target, p)
+			return owned.has(p) || Reflect.deleteProperty(target, p)
 		},
 		// parentId is never set, so this is used show up in Object.keys() and similar functions, which is useful for debugging and serialization
 		// JSON.stringify ignores properties that don't show up in Object.keys()
 		ownKeys(target) {
 			const keys = Reflect.ownKeys(target)
 			keys.push('parentId')
-			for (const key of Reflect.ownKeys(current)) keys.push(key)
+			for (const key of Reflect.ownKeys(current)) if (!keys.includes(key)) keys.push(key)
 			return keys
 		},
 		has(target, p) {

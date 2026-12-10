@@ -511,14 +511,97 @@ test('clears the sensors on a named deletion but keeps the device', () => {
 	expect(manager.has(recordingClient, weather.name)).toBeFalse()
 })
 
-test('does not turn a weather status light into a safety monitor', () => {
+function weatherStatus(device: string, state: DefLightVector['state']): DefLightVector {
+	return { device, name: 'WEATHER_STATUS', state, elements: { WEATHER_RAIN_HOUR: { name: 'WEATHER_RAIN_HOUR', value: state } } }
+}
+
+function safetyStatus(device: string, state: DefLightVector['state']): DefLightVector {
+	return { device, name: 'SAFETY_STATUS', state, elements: { SAFETY: { name: 'SAFETY', value: state } } }
+}
+
+test('starts without a safety judgement, reading unsafe', () => {
+	const weather = weatherDevice(new WeatherManager())
+	expect(weather.hasSafety).toBeFalse()
+	expect(weather.safe).toBeFalse()
+})
+
+test('reads safe only while the weather status is Ok', () => {
+	const manager = new WeatherManager()
+	const weather = weatherDevice(manager)
+	const updates: [string, string | undefined][] = []
+	manager.addHandler({ added: () => {}, updated: (_, property, state) => updates.push([property, state]), removed: () => {} })
+
+	manager.lightVector(recordingClient, weatherStatus(weather.name, 'Ok'), 'defLightVector')
+	expect(weather.hasSafety).toBeTrue()
+	expect(weather.safe).toBeTrue()
+	expect(updates).toEqual([
+		['hasSafety', 'Ok'],
+		['safe', 'Ok'],
+	])
+
+	// A warning is not safe.
+	manager.lightVector(recordingClient, weatherStatus(weather.name, 'Busy'), 'setLightVector')
+	expect(weather.safe).toBeFalse()
+	manager.lightVector(recordingClient, weatherStatus(weather.name, 'Ok'), 'setLightVector')
+	expect(weather.safe).toBeTrue()
+
+	// An omitted state keeps the previous judgement.
+	const { state: _, ...partial } = weatherStatus(weather.name, 'Alert')
+	manager.lightVector(recordingClient, partial, 'setLightVector')
+	expect(weather.safe).toBeTrue()
+
+	manager.lightVector(recordingClient, weatherStatus(weather.name, 'Alert'), 'setLightVector')
+	expect(weather.safe).toBeFalse()
+	// A repeated judgement notifies nothing.
+	updates.length = 0
+	manager.lightVector(recordingClient, weatherStatus(weather.name, 'Alert'), 'setLightVector')
+	expect(updates).toEqual([])
+
+	// Other lights are not the weather status.
+	manager.lightVector(recordingClient, { ...weatherStatus(weather.name, 'Ok'), name: 'OTHER_STATUS' }, 'setLightVector')
+	expect(weather.safe).toBeFalse()
+})
+
+test('reads unsafe without the weather status', () => {
+	const manager = new WeatherManager()
+	const weather = weatherDevice(manager)
+
+	manager.lightVector(recordingClient, weatherStatus(weather.name, 'Ok'), 'defLightVector')
+	manager.delProperty(recordingClient, { device: weather.name, name: 'WEATHER_STATUS' })
+
+	expect(weather.hasSafety).toBeFalse()
+	expect(weather.safe).toBeFalse()
+	expect(manager.has(recordingClient, weather.name)).toBeTrue()
+})
+
+test('keeps the weather status apart from the safety monitor of the safety status', () => {
 	const manager = new WeatherManager()
 	const safetyManager = new SafetyMonitorManager(manager)
 	const weather = weatherDevice(manager)
+	const notified: string[] = []
+	safetyManager.addHandler({ added: () => {}, updated: (device, property) => notified.push(`${device.type}:${property}`), removed: () => {} })
 
-	const status: DefLightVector = { device: weather.name, name: 'WEATHER_STATUS', state: 'Alert', elements: { WEATHER_TEMPERATURE: { name: 'WEATHER_TEMPERATURE', value: 'Alert' } } }
-	safetyManager.lightVector(recordingClient, status, 'defLightVector')
-
+	// The safety monitor manager does not read WEATHER_STATUS.
+	safetyManager.lightVector(recordingClient, weatherStatus(weather.name, 'Ok'), 'defLightVector')
 	expect(safetyManager.get(recordingClient, weather.name)).toBeUndefined()
-	expect(weather).not.toContainKey('safe')
+
+	manager.lightVector(recordingClient, weatherStatus(weather.name, 'Ok'), 'defLightVector')
+	safetyManager.lightVector(recordingClient, safetyStatus(weather.name, 'Ok'), 'defLightVector')
+	const monitor = safetyManager.get(recordingClient, weather.name)!
+	expect(monitor.safe).toBeTrue()
+
+	// The station judging unsafe first must not hide the change of the safety status that follows.
+	manager.lightVector(recordingClient, weatherStatus(weather.name, 'Alert'), 'setLightVector')
+	expect(weather.safe).toBeFalse()
+	expect(monitor.safe).toBeTrue()
+	safetyManager.lightVector(recordingClient, safetyStatus(weather.name, 'Alert'), 'setLightVector')
+	expect(monitor.safe).toBeFalse()
+	expect(notified).toEqual(['safetyMonitor:safe'])
+
+	// Deleting the safety status leaves the judgement of the station alone.
+	manager.lightVector(recordingClient, weatherStatus(weather.name, 'Ok'), 'setLightVector')
+	safetyManager.delProperty(recordingClient, { device: weather.name, name: 'SAFETY_STATUS' })
+	expect(weather.safe).toBeTrue()
+	expect(safetyManager.get(recordingClient, weather.name)).toBeUndefined()
+	expect(Object.keys(monitor).filter((key) => key === 'safe')).toEqual(['safe'])
 })

@@ -1,7 +1,7 @@
 import type { Writable } from '../../../core/types'
 import { deg, normalizeAngle } from '../../../math/units/angle'
 import { CLIENT, type Client, DEFAULT_MIN_MAX_VALUE_PROPERTY, DEFAULT_WEATHER, type Device, DeviceInterfaceType, type Thermometer, type Weather, type WeatherSensor } from '../device'
-import type { DefNumber, DefNumberVector, DefSwitchVector, DefTextVector, DelProperty, OneNumber, PropertyState, SetNumberVector, SetSwitchVector, SetTextVector } from '../types'
+import type { DefLightVector, DefNumber, DefNumberVector, DefSwitchVector, DefTextVector, DelProperty, OneNumber, PropertyState, SetLightVector, SetNumberVector, SetSwitchVector, SetTextVector } from '../types'
 import { DeviceManager, handleMinMaxValue, handleSwitchValue, resetDeviceValue } from './device'
 
 // https://github.com/indilib/indi/blob/master/libs/indibase/indiweatherinterface.cpp
@@ -75,9 +75,10 @@ interface WeatherUpdatedAt {
 }
 
 // Manager for weather stations (INDI Weather interface / ASCOM ObservingConditions). Reflects
-// WEATHER_PARAMETERS onto the typed sensor fields, tracks per-sensor freshness, and drives the driver's
-// update period, average period and refresh controls. Ambient temperature also feeds the Thermometer
-// capability. Angles are radians; see Weather for the remaining units.
+// WEATHER_PARAMETERS onto the typed sensor fields, tracks per-sensor freshness, reflects the driver's safety
+// judgement of WEATHER_STATUS onto hasSafety and safe, and drives the driver's update period, average period
+// and refresh controls. Ambient temperature also feeds the Thermometer capability. Angles are radians; see
+// Weather for the remaining units.
 export class WeatherManager extends DeviceManager<Weather> {
 	// Per-device freshness stamps. A WeakMap keeps them out of the device object, which is serialized.
 	readonly #updatedAt = new WeakMap<Weather, WeatherUpdatedAt>()
@@ -382,6 +383,26 @@ export class WeatherManager extends DeviceManager<Weather> {
 		}
 	}
 
+	// Applies WEATHER_STATUS, the driver's judgement of its critical sensors against its safe ranges: its definition
+	// sets hasSafety, and its state, the worst of the lights of the sensors, says whether the station is safe, only Ok
+	// being safe. An omitted set-vector state keeps the previous judgement. The light of each sensor stays reachable
+	// through the raw property view.
+	lightVector(client: Client, message: DefLightVector | SetLightVector, tag: string) {
+		if (message.name !== 'WEATHER_STATUS') return
+
+		const device = this.get(client, message.device)
+
+		if (device === undefined) return
+
+		if (tag[0] === 'd' && handleSwitchValue(device, 'hasSafety', true)) {
+			this.updated(device, 'hasSafety', message.state)
+		}
+
+		if (message.state !== undefined && handleSwitchValue(device, 'safe', message.state === 'Ok')) {
+			this.updated(device, 'safe', message.state)
+		}
+	}
+
 	// Resets the fields backed by a deleted property. The device itself survives a named deletion: it is
 	// identified by DRIVER_INTERFACE, not by its properties. Only an unnamed delProperty removes it.
 	delProperty(client: Client, message: DelProperty) {
@@ -402,6 +423,12 @@ export class WeatherManager extends DeviceManager<Weather> {
 
 		if (full || name === 'WEATHER_UPDATE') resetDeviceValue(this, device, 'updatePeriod', DEFAULT_WEATHER.updatePeriod)
 		if (full || name === 'WEATHER_AVERAGE_PERIOD') resetDeviceValue(this, device, 'averagePeriod', DEFAULT_WEATHER.averagePeriod)
+
+		// Without its judgement the station reads unsafe.
+		if (full || name === 'WEATHER_STATUS') {
+			resetDeviceValue(this, device, 'safe', DEFAULT_WEATHER.safe)
+			resetDeviceValue(this, device, 'hasSafety', DEFAULT_WEATHER.hasSafety)
+		}
 
 		super.delProperty(client, message)
 	}
