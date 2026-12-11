@@ -1789,10 +1789,10 @@ console.log(toKilometer(polarRadius(Ellipsoid.IERS2010))) // 6356.752 — km
 
 ### Geodesic Distance
 
-The distance between two sites on the Earth is the length of the shortest path between them on the reference ellipsoid, the geodesic, which a sphere misplaces by up to about 0.5%. `geodesicDistance` solves it with Vincenty's inverse formula, accurate to about 0.1 mm, from the geodetic latitudes and longitudes (elevations are ignored) on the chosen ellipsoid (IERS2010 by default). Coincident sites are 0, longitudes are compared through the antimeridian, and the result is symmetric. Nearly antipodal sites, where the iteration does not converge, fall back to the great-circle distance on a sphere of the mean radius, within about 0.6%.
+The distance between two sites on the Earth is the length of the shortest path between them on the reference ellipsoid, the geodesic, which a sphere misplaces by up to about 0.5%. `geodesicDistance` solves it with Vincenty's inverse formula, accurate to about 0.1 mm, from the geodetic latitudes and longitudes (elevations are ignored) on the chosen ellipsoid (IERS2010 by default). Coincident sites are 0, longitudes are compared through the antimeridian, and the result is symmetric. Nearly antipodal sites, where the iteration does not converge, fall back to the great-circle distance on a sphere of the mean radius, within about 0.6%. Whether two positions are the same observing site, `sameSite` accepts 0.01° of latitude and of longitude (about 1 km, above the rounding drivers apply), the longitude across the antimeridian.
 
 ```ts
-import { Ellipsoid, geodesicDistance } from 'nebulosa/src/astronomy/observer/location'
+import { Ellipsoid, geodesicDistance, sameSite } from 'nebulosa/src/astronomy/observer/location'
 import { deg } from 'nebulosa/src/math/units/angle'
 import { toMeter } from 'nebulosa/src/math/units/distance'
 
@@ -1801,18 +1801,7 @@ const flinders = { latitude: deg(-37.9510334), longitude: deg(144.4248678) }
 const buninyong = { latitude: deg(-37.6528211), longitude: deg(143.9264955) }
 
 console.log(toMeter(geodesicDistance(flinders, buninyong, Ellipsoid.GRS80))) // 54972.27 — meters
-```
-
-Whether two positions are the same observing site, such as the site a mount stores and the site of a run, is a tolerance on the coordinates rather than a distance: `sameSite` accepts 0.01° of latitude and of longitude (about 1 km, above the rounding drivers apply), the longitude across the antimeridian, and `siteDistance` gives the geodesic between them to report.
-
-```ts
-import { sameSite, siteDistance } from 'nebulosa/src/astronomy/observer/location'
-import { deg } from 'nebulosa/src/math/units/angle'
-import { toKilometer } from 'nebulosa/src/math/units/distance'
-
-const site = { latitude: deg(-22.5), longitude: deg(-45.25) }
-const mount = { latitude: deg(-22.52), longitude: deg(-45.25) }
-console.log(sameSite(site, mount), toKilometer(siteDistance(site, mount))) // false 2.21 — kilometers
+console.log(sameSite(flinders, buninyong)) // false
 ```
 
 ### Geographic Sub-point
@@ -6441,6 +6430,7 @@ import {
 	formatTemporal,
 	isLeapYear,
 	ISO8601_FORMAT,
+	nightDate,
 	parseTemporal,
 	temporalAdd,
 	temporalDayOfWeek,
@@ -6455,6 +6445,7 @@ import {
 	temporalSubtract,
 	temporalToDate,
 	temporalUnix,
+	timeZoneOffsetAt,
 	zellersCongruence,
 } from 'nebulosa/src/astronomy/time/temporal'
 import { timeYMDHMS } from 'nebulosa/src/astronomy/time/time'
@@ -6484,12 +6475,6 @@ console.log(formatTemporal(temporalFromTime(timeYMDHMS(2016, 12, 31, 23, 59, 60.
 // Calendar facts of the proleptic Gregorian calendar, and the current time from the system clock.
 console.log(isLeapYear(2024), daysInMonth(2024, 2), daysInMonth(2023, 2)) // true 29 28
 const now = temporalNow()
-```
-
-A clock of a place reads an IANA time zone, whose offset changes with daylight saving time and history: `timeZoneOffsetAt` reads it from the time zone database at each instant, and `nightDate` names the observing night an instant belongs to by the local date 12 hours earlier, so everything from local noon to the next local noon carries the date of the evening the night started on.
-
-```ts
-import { formatTemporal, nightDate, temporalFromDate, timeZoneOffsetAt } from 'nebulosa/src/astronomy/time/temporal'
 
 // 00:30 local time in São Paulo (UTC−3) belongs to the night that started the evening before.
 const instant = temporalFromDate(2026, 10, 20, 3, 30, 0, 0)
@@ -7749,8 +7734,10 @@ A flat frame should place the signal well inside the linear range of the sensor,
 
 `estimateFlatExposure` recommends the next exposure from the levels of the frames already taken, for one explicitly chosen plane (the level comes from [Flat-Frame Quality](#flat-frame-quality)). It is a pure scalar model that assumes a signal linear in the exposure, so the source must be stable and the sensor linear in the range. A level from which the bias was already subtracted is proportional to the exposure, and one frame suffices; an observed level includes an unknown pedestal, and the model needs at least two frames to fit a line, or interpolates between the frames that bracket the target. The recommendation aims at the middle of the target interval, respecting the allowed exposure range and an optional maximum step; it is a recommendation, not a measurement, so the next frame must be analysed again.
 
+`estimateFlatBrightness` is the same model over the brightness of a flat panel at a fixed exposure, for a panel too bright or too dim for the exposures a filter allows. The brightness is in the panel's own units and its range starts above zero; with the panel's step, the recommendation is rounded to a whole step, and moves by at least one step while the level misses the target, so the search never stalls on a rounding. A panel whose light is not linear in its setting is followed by interpolation between the frames that bracket the target, and an affine fit that does not hold is refused, as for the exposure.
+
 ```ts
-import { estimateFlatExposure } from 'nebulosa/src/imaging/analysis/flat/exposure'
+import { estimateFlatBrightness, estimateFlatExposure } from 'nebulosa/src/imaging/analysis/flat/exposure'
 
 const targetRange = [28000, 36000] as const // DN, the middle is 32000
 const exposureRange = [0.1, 10] as const // seconds
@@ -7764,12 +7751,6 @@ const observations = [
 	{ exposure: 1, level: 8000 },
 ]
 console.log(estimateFlatExposure({ observations, levelMode: 'observed', targetRange, exposureRange })) // increase, affine model, 5 s predicted at 32000 DN
-```
-
-`estimateFlatBrightness` is the same model over the brightness of a flat panel at a fixed exposure, for a panel too bright or too dim for the exposures a filter allows. The brightness is in the panel's own units and its range starts above zero; with the panel's step, the recommendation is rounded to a whole step, and moves by at least one step while the level misses the target, so the search never stalls on a rounding. A panel whose light is not linear in its setting is followed by interpolation between the frames that bracket the target, and an affine fit that does not hold is refused, as for the exposure.
-
-```ts
-import { estimateFlatBrightness } from 'nebulosa/src/imaging/analysis/flat/exposure'
 
 // Two frames of 2 s at brightness 40 and 80 over a pedestal: the line through them asks for 200.
 const panel = [

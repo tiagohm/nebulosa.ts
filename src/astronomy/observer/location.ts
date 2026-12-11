@@ -249,9 +249,3 @@ export const SITE_TOLERANCE = 0.01 * DEG2RAD
 export function sameSite(a: Readonly<Pick<GeographicCoordinate, 'latitude' | 'longitude'>>, b: Readonly<Pick<GeographicCoordinate, 'latitude' | 'longitude'>>): boolean {
 	return Math.abs(a.latitude - b.latitude) <= SITE_TOLERANCE && Math.abs(normalizePI(b.longitude - a.longitude)) <= SITE_TOLERANCE
 }
-
-// Returns the distance along the ground between two observing sites (latitude and longitude in radians), in AU, on the
-// IERS 2010 ellipsoid (geodesicDistance); elevations are ignored.
-export function siteDistance(a: Readonly<Pick<GeographicCoordinate, 'latitude' | 'longitude'>>, b: Readonly<Pick<GeographicCoordinate, 'latitude' | 'longitude'>>): Distance {
-	return geodesicDistance(a, b)
-}
