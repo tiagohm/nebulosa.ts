@@ -33,7 +33,9 @@ export type ResourceAvailability = 'available' | 'reserved' | 'leased' | 'unavai
 // - quarantine: an outstanding driver payload that must be discarded before the device is safe.
 // - guidePulse: a dispatched guide pulse whose end was not physically observed yet, owned by the
 //   GuideOutputCommander that dispatched or assumed it.
-export type ResourceUnavailableCause = 'lifecycle' | 'quarantine' | 'guidePulse'
+// - duplicate: the device is the same physical device as one another client already presents; owned by the
+//   application's identity layer, set and cleared device-wide with `markDeviceCause`.
+export type ResourceUnavailableCause = 'lifecycle' | 'quarantine' | 'guidePulse' | 'duplicate'
 
 // One resource requested atomically by an operation.
 export interface ResourceRequest {
@@ -315,6 +317,30 @@ export class ResourceArbiter {
 	markDeviceUnavailable(key: ResourceKey) {
 		for (const resource of this.#resources.values()) {
 			if (resource.device?.hardwareId === key) resource.causes.add('lifecycle')
+		}
+	}
+
+	// Sets (`blocked`) or clears one cause on every capability and logical resource of one physical device, given
+	// by its hardware id (`deviceKey`). Blocking also creates the capability records of the device, its bare
+	// hardware id and its guide output key, when they do not exist yet, so a device marked before its lifecycle
+	// associated it is refused from its first acquisition. Clearing leaves every other cause in place.
+	markDeviceCause(hardwareId: string, cause: ResourceUnavailableCause, blocked: boolean) {
+		const guideOutput = hardwareId + GUIDE_OUTPUT_CAPABILITY_SUFFIX
+
+		if (blocked) {
+			this.#resource(hardwareId).causes.add(cause)
+			this.#resource(guideOutput).causes.add(cause)
+		}
+
+		for (const [key, resource] of this.#resources) {
+			if (resource.device?.hardwareId !== hardwareId && key !== hardwareId && key !== guideOutput) continue
+
+			if (blocked) {
+				resource.causes.add(cause)
+			} else {
+				resource.causes.delete(cause)
+				this.#discard(key, resource)
+			}
 		}
 	}
 

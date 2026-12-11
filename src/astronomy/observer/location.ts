@@ -1,4 +1,4 @@
-import { ELLIPSOID_PARAMETERS } from '../../core/constants'
+import { DEG2RAD, ELLIPSOID_PARAMETERS } from '../../core/constants'
 import { type Mat3, matFlipX, matMul, matMulVec, matRotX, matRotY, matRotZ } from '../../math/linear-algebra/mat3'
 import type { Vec3 } from '../../math/linear-algebra/vec3'
 import { type Angle, normalizeAngle, normalizePI } from '../../math/units/angle'
@@ -237,4 +237,21 @@ export function geodesicDistance(a: Readonly<Pick<GeographicCoordinate, 'latitud
 	const B = (u2 / 1024) * (256 + u2 * (-128 + u2 * (74 - 47 * u2)))
 	const deltaSigma = B * sinSigma * (cos2SigmaM + (B / 4) * (cosSigma * (-1 + 2 * cos2SigmaM * cos2SigmaM) - (B / 6) * cos2SigmaM * (-3 + 4 * sinSigma * sinSigma) * (-3 + 4 * cos2SigmaM * cos2SigmaM)))
 	return polar * A * (sigma - deltaSigma)
+}
+
+// Largest difference of latitude or longitude, in radians (0.01°, about 1 km on the ground), still read as the same
+// site; above the rounding drivers apply when they store a site, below any distance that changes where the sky is.
+export const SITE_TOLERANCE = 0.01 * DEG2RAD
+
+// Returns whether two geodetic positions (latitude and longitude in radians) are the same observing site: neither the
+// latitude nor the longitude differ by more than SITE_TOLERANCE, the longitude difference taken across the
+// antimeridian. Elevations are ignored.
+export function sameSite(a: Readonly<Pick<GeographicCoordinate, 'latitude' | 'longitude'>>, b: Readonly<Pick<GeographicCoordinate, 'latitude' | 'longitude'>>): boolean {
+	return Math.abs(a.latitude - b.latitude) <= SITE_TOLERANCE && Math.abs(normalizePI(b.longitude - a.longitude)) <= SITE_TOLERANCE
+}
+
+// Returns the distance along the ground between two observing sites (latitude and longitude in radians), in AU, on the
+// IERS 2010 ellipsoid (geodesicDistance); elevations are ignored.
+export function siteDistance(a: Readonly<Pick<GeographicCoordinate, 'latitude' | 'longitude'>>, b: Readonly<Pick<GeographicCoordinate, 'latitude' | 'longitude'>>): Distance {
+	return geodesicDistance(a, b)
 }

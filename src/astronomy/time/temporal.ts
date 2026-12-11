@@ -317,8 +317,48 @@ export function parseTemporal(input: string, pattern: string): Temporal {
 	return temporalFromDate(...date)
 }
 
-// Local timezone offset from UTC in minutes (east-positive), captured once at module load.
+// Local timezone offset from UTC in minutes (east-positive), captured once at module load: the offset at process
+// start, which a daylight saving change afterwards does not update. Use timeZoneOffsetAt for the offset of an instant.
 export const TIMEZONE = -new Date().getTimezoneOffset()
+
+// Formatters of the UTC offset of an IANA zone, one per zone, reused across instants.
+const TIME_ZONE_OFFSET_FORMATS = new Map<string, Intl.DateTimeFormat>()
+
+const GMT_REGEX = /^GMT([+\-−])(\d{1,2})(?::(\d{2}))?$/
+
+// Returns the offset from UTC in minutes (east-positive) of an IANA time zone at an instant (Unix milliseconds), read
+// from the time zone database through Intl, so it follows daylight saving time and the zone's history. Without a zone,
+// the process zone at that instant applies.
+export function timeZoneOffsetAt(time: Temporal, timeZone?: string): number {
+	if (!timeZone) return -new Date(time).getTimezoneOffset()
+
+	let format = TIME_ZONE_OFFSET_FORMATS.get(timeZone)
+
+	if (format === undefined) {
+		format = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'longOffset' })
+		TIME_ZONE_OFFSET_FORMATS.set(timeZone, format)
+	}
+
+	// "GMT" for UTC itself, otherwise "GMT+05:45" or "GMT-03:00".
+	const name = format.formatToParts(time).find((part) => part.type === 'timeZoneName')?.value ?? 'GMT'
+	const match = GMT_REGEX.exec(name)
+
+	if (match === null) return 0
+
+	const minutes = +match[2] * 60 + +(match[3] ?? 0)
+	return match[1] === '+' ? minutes : -minutes
+}
+
+// Hours subtracted from an instant to find the local date of the night it belongs to.
+const NIGHT_DATE_SHIFT = 12 * 3600000
+
+// Returns the local date (YYYY-MM-DD) of the observing night an instant (Unix milliseconds) belongs to: the local date
+// of the instant 12 hours earlier, so everything from local noon to the next local noon carries the date of the evening
+// the night started on. offsetMinutes is the zone's offset east of UTC, in minutes. It is a naming convention, not an
+// astronomical definition, and gives one stable label per calendar night even where twilight never ends.
+export function nightDate(time: Temporal, offsetMinutes: number): string {
+	return formatTemporalFromPattern(time - NIGHT_DATE_SHIFT, DATE_FORMAT, offsetMinutes)
+}
 
 // Formats a UTC timestamp using a fixed-width pattern. `timezone` is an offset in minutes east of UTC
 // applied before formatting; it defaults to 0 (UTC), and `true` selects the process offset TIMEZONE.

@@ -1803,6 +1803,18 @@ const buninyong = { latitude: deg(-37.6528211), longitude: deg(143.9264955) }
 console.log(toMeter(geodesicDistance(flinders, buninyong, Ellipsoid.GRS80))) // 54972.27 — meters
 ```
 
+Whether two positions are the same observing site, such as the site a mount stores and the site of a run, is a tolerance on the coordinates rather than a distance: `sameSite` accepts 0.01° of latitude and of longitude (about 1 km, above the rounding drivers apply), the longitude across the antimeridian, and `siteDistance` gives the geodesic between them to report.
+
+```ts
+import { sameSite, siteDistance } from 'nebulosa/src/astronomy/observer/location'
+import { deg } from 'nebulosa/src/math/units/angle'
+import { toKilometer } from 'nebulosa/src/math/units/distance'
+
+const site = { latitude: deg(-22.5), longitude: deg(-45.25) }
+const mount = { latitude: deg(-22.52), longitude: deg(-45.25) }
+console.log(sameSite(site, mount), toKilometer(siteDistance(site, mount))) // false 2.21 — kilometers
+```
+
 ### Geographic Sub-point
 
 The sub-point of a celestial position is the point on the Earth's surface directly beneath it: the geodetic longitude and latitude where the ellipsoid normal through the position meets the ellipsoid, plus the height above it. It is how a satellite, the Moon, or any geocentric vector is placed on a map.
@@ -6472,6 +6484,17 @@ console.log(formatTemporal(temporalFromTime(timeYMDHMS(2016, 12, 31, 23, 59, 60.
 // Calendar facts of the proleptic Gregorian calendar, and the current time from the system clock.
 console.log(isLeapYear(2024), daysInMonth(2024, 2), daysInMonth(2023, 2)) // true 29 28
 const now = temporalNow()
+```
+
+A clock of a place reads an IANA time zone, whose offset changes with daylight saving time and history: `timeZoneOffsetAt` reads it from the time zone database at each instant, and `nightDate` names the observing night an instant belongs to by the local date 12 hours earlier, so everything from local noon to the next local noon carries the date of the evening the night started on.
+
+```ts
+import { formatTemporal, nightDate, temporalFromDate, timeZoneOffsetAt } from 'nebulosa/src/astronomy/time/temporal'
+
+// 00:30 local time in São Paulo (UTC−3) belongs to the night that started the evening before.
+const instant = temporalFromDate(2026, 10, 20, 3, 30, 0, 0)
+const offset = timeZoneOffsetAt(instant, 'America/Sao_Paulo')
+console.log(offset, formatTemporal(instant, 'YYYY-MM-DD HH:mm', offset), nightDate(instant, offset)) // -180 2026-10-20 00:30 2026-10-19
 ```
 
 ### Uranian Satellite Theory (GUST86)
@@ -12024,7 +12047,7 @@ Two features must not command the same hardware at once: a filter that turns dur
 
 A resource is identified by a string key. `resourceKey(device)` is the key an operation acquires to command a device, normally its hardware id, which every INDI interface of one physical device shares: a camera and its integrated wheel, a focuser and the rotator of a combined unit, or a cover and the flat panel of a flip-flat are one resource. The exception is the ST4 guide port of a camera, which has a key of its own so guiding can pulse while the same camera exposes. Resources with no device behind them, such as a remote guiding session, use a `logical:` key.
 
-A key is unavailable for independent causes: the device lifecycle (disconnected or busy, see [Device Availability Lifecycle](#device-availability-lifecycle)), a quarantine (a pending driver payload that must be discarded first), and a guide pulse whose end was not yet observed (see [Guide Output Commander](#guide-output-commander)). Clearing one cause leaves the others in place. Durable ownership across operations is covered by [Device Reservations](#device-reservations).
+A key is unavailable for independent causes: the device lifecycle (disconnected or busy, see [Device Availability Lifecycle](#device-availability-lifecycle)), a quarantine (a pending driver payload that must be discarded first), a guide pulse whose end was not yet observed (see [Guide Output Commander](#guide-output-commander)), and a duplicate, the same physical device as one another client already presents, which an application's identity layer sets and clears over every capability of the device with `markDeviceCause`. Clearing one cause leaves the others in place. Durable ownership across operations is covered by [Device Reservations](#device-reservations).
 
 ```ts
 import { deviceKey, guideOutputKey, ResourceArbiter, resourceDevice, resourceKey } from 'nebulosa/src/devices/orchestration/resource'
@@ -12055,6 +12078,11 @@ arbiter.markUnavailable(camera, 'quarantine')
 arbiter.markUnavailable(camera)
 arbiter.markAvailable(camera, 'quarantine')
 console.log(arbiter.snapshot(camera).causes) // ['lifecycle']
+
+// A duplicate blocks every capability of one physical device, its guide port included, until it is cleared.
+arbiter.markDeviceCause(camera, 'duplicate', true)
+console.log(arbiter.availability(camera + ':guideOutput')) // 'unavailable'
+arbiter.markDeviceCause(camera, 'duplicate', false)
 
 // device: Device — a managed INDI device. Its keys: the capability, the guide port, and the physical device;
 // resourceDevice resolves a sub-device proxy to its parent.
@@ -14896,6 +14924,26 @@ console.log(toHour(rightAscensionKeyword(image, 0)), toDeg(declinationKeyword(im
 console.log(isCompressedImageHeader({ ZIMAGE: true }), uncompressedWidthKeyword({ ZIMAGE: true, ZNAXIS1: 100, NAXIS1: 8 }, 0)) // true 100
 ```
 
+### FITS Header Completion
+
+A camera driver writes the header of a frame from what it knows itself, so keywords of devices it cannot read, or the name of the object the operator chose, are missing from the file it sends. `completeFitsHeader` adds cards to the primary header of an encoded FITS file without decoding its pixels: a keyword already present is kept unless it is listed to be replaced, structural keywords are never touched, and the cards go before `END`, in the padding of the last header block when they fit, otherwise in whole new 2880-byte blocks with the data and every following HDU shifted unchanged. A `CHECKSUM` the header loses is removed, since the header it covered changed, while `DATASUM` stays valid. A file it cannot complete safely (not FITS, a tile-compressed or empty primary, no `END`) returns `undefined`, so the caller keeps the original bytes.
+
+```ts
+import { completeFitsHeader } from 'nebulosa/src/io/formats/fits/completion'
+
+// data: Buffer — a FITS frame as the driver sent it, with its own OBJECT and FILTER.
+const completed = completeFitsHeader(
+	data,
+	[
+		['OBJECT', 'M 42'],
+		['FILTER', 'Ha'],
+		['PIERSIDE', 'WEST'],
+	],
+	{ replace: ['OBJECT'] },
+)
+if (completed) console.log(completed.data.byteLength >= data.byteLength, completed.checksumRemoved) // true false — OBJECT replaced, FILTER kept, PIERSIDE added
+```
+
 ### FITS Instrument Provenance
 
 Besides the pixels, a FITS header says which telescope, camera and sensor took the frame, which filter was in the beam, the frame's role in calibration, the sensor settings, and which calibration steps were already applied. The Standard defines only a few of these keywords (`TELESCOP`, `INSTRUME`, `OBSERVER`, `OBJECT`, `ORIGIN`); capture software adds the rest with varying spellings, such as `IMAGETYP = 'Light Frame'` or `FRAME = 'Light'`.
@@ -15266,6 +15314,24 @@ const [image] = (await readXisf(bufferSource(file)))!.images
 console.log(image.geometry, image.location) // { width: 8, height: 4, channels: 3 } { offset: 338, size: 192 }
 console.log(image.sampleFormat, image.colorSpace, image.pixelStorage) // UInt16 RGB Planar
 console.log(image.header) // { SIMPLE: true, BITPIX: 16, NAXIS: 3, NAXIS1: 8, NAXIS2: 4, NAXIS3: 3, OBJECT: "M42", EXPTIME: 30 }
+```
+
+### XISF Header Completion
+
+`completeXisfHeader` does for a monolithic XISF file what [FITS Header Completion](#fits-header-completion) does for FITS: it adds `FITSKeyword` elements to the first image of the XML header, with the same keep, replace, and structural rules, and leaves the rest of the XML as written. When the longer header no longer fits before the first data block, every attachment moves by the same amount, a multiple of the alignment the file used, and every location is rewritten; the data blocks are unchanged. A file it does not handle (no signature, distributed data, an unparsable header) returns `undefined`.
+
+```ts
+import { completeXisfHeader } from 'nebulosa/src/io/formats/xisf/completion'
+
+// data: Buffer — a monolithic XISF frame.
+const completed = completeXisfHeader(
+	data,
+	[
+		['OBJECT', 'M 42'],
+		['FILTER', 'Ha'],
+	],
+	{ replace: ['OBJECT'] },
+)
 ```
 
 ### XISF Pixel I/O and Compression

@@ -12,7 +12,9 @@ import {
 	temporalAdd,
 	temporalDayOfWeek,
 	temporalEndOfDay,
+	nightDate,
 	temporalFromDate,
+	timeZoneOffsetAt,
 	temporalFromFractionOfYear,
 	temporalFromTime,
 	temporalGet,
@@ -477,5 +479,42 @@ describe('parse', () => {
 		expect(() => parseTemporal('2024-01-01T23:60:00.000', 'YYYY-MM-DDTHH:mm:ss.SSS')).toThrow()
 		expect(() => parseTemporal('2024-01-01T23:00:60.000', 'YYYY-MM-DDTHH:mm:ss.SSS')).toThrow()
 		expect(() => parseTemporal('2024-01-01T23:00:00.abc', 'YYYY-MM-DDTHH:mm:ss.SSS')).toThrow()
+	})
+})
+
+describe('time zone offset at an instant', () => {
+	test('follows daylight saving time in Europe/Berlin', () => {
+		// 2026-03-29 01:00 UTC is the change from CET to CEST.
+		expect(timeZoneOffsetAt(temporalFromDate(2026, 3, 29, 0, 59, 0, 0), 'Europe/Berlin')).toBe(60)
+		expect(timeZoneOffsetAt(temporalFromDate(2026, 3, 29, 1, 0, 0, 0), 'Europe/Berlin')).toBe(120)
+	})
+
+	test('reads the zone history of America/Sao_Paulo', () => {
+		// Daylight saving time in Brazil ended in 2019: January is UTC-2 in 2019 and UTC-3 from 2020.
+		expect(timeZoneOffsetAt(temporalFromDate(2019, 1, 15, 12, 0, 0, 0), 'America/Sao_Paulo')).toBe(-120)
+		expect(timeZoneOffsetAt(temporalFromDate(2026, 1, 15, 12, 0, 0, 0), 'America/Sao_Paulo')).toBe(-180)
+	})
+
+	test('reads UTC and fractional offsets', () => {
+		expect(timeZoneOffsetAt(temporalFromDate(2026, 6, 1, 0, 0, 0, 0), 'UTC')).toBe(0)
+		expect(timeZoneOffsetAt(temporalFromDate(2026, 6, 1, 0, 0, 0, 0), 'Asia/Kathmandu')).toBe(345)
+	})
+
+	test('uses the process zone without a zone', () => {
+		const time = temporalFromDate(2026, 6, 1, 0, 0, 0, 0)
+		expect(timeZoneOffsetAt(time)).toBe(-new Date(time).getTimezoneOffset())
+	})
+})
+
+describe('night date', () => {
+	test('names one night across local midnight', () => {
+		// 23:59 and 00:01 local time at UTC-3.
+		expect(nightDate(temporalFromDate(2026, 12, 12, 2, 59, 0, 0), -180)).toBe('2026-12-11')
+		expect(nightDate(temporalFromDate(2026, 12, 12, 3, 1, 0, 0), -180)).toBe('2026-12-11')
+	})
+
+	test('changes at local noon', () => {
+		expect(nightDate(temporalFromDate(2026, 12, 12, 14, 59, 0, 0), -180)).toBe('2026-12-11')
+		expect(nightDate(temporalFromDate(2026, 12, 12, 15, 0, 0, 0), -180)).toBe('2026-12-12')
 	})
 })

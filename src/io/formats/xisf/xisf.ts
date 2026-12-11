@@ -503,7 +503,7 @@ function compress(input: ArrayBuffer | Buffer | NodeJS.TypedArray, compression: 
 }
 
 // Escapes the five XML special characters for safe inclusion in attribute values.
-function escapeXml(text: string) {
+export function escapeXml(text: string) {
 	return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;')
 }
 

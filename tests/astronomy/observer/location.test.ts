@@ -1,12 +1,12 @@
 import { expect, test } from 'bun:test'
 import { eraS2c } from '../../../src/astronomy/coordinates/erfa/erfa'
 import { itrs } from '../../../src/astronomy/coordinates/itrs'
-import { Ellipsoid, gcrs, gcrsRotationAt, geocentricLocation, geodesicDistance, geodeticLocation, localSiderealTime, polarRadius, rhoCosPhi, rhoSinPhi, subpoint } from '../../../src/astronomy/observer/location'
+import { Ellipsoid, gcrs, gcrsRotationAt, geocentricLocation, geodesicDistance, geodeticLocation, localSiderealTime, polarRadius, rhoCosPhi, rhoSinPhi, sameSite, siteDistance, subpoint } from '../../../src/astronomy/observer/location'
 import { gcrsToItrsRotationMatrix, Timescale, timeYMDHMS } from '../../../src/astronomy/time/time'
 import { ONE_SECOND, TAU } from '../../../src/core/constants'
 import { matMinus, matMulScalar, matMulTranspose, matTransposeMul, matTransposeMulVec } from '../../../src/math/linear-algebra/mat3'
 import { deg, formatDEC, hour, toHour } from '../../../src/math/units/angle'
-import { meter, toMeter } from '../../../src/math/units/distance'
+import { meter, toKilometer, toMeter } from '../../../src/math/units/distance'
 import { downloadPerTag } from '../../download'
 
 await downloadPerTag('location')
@@ -196,4 +196,27 @@ test('geodesic distance', () => {
 	const antipodal = meters(at(0, 0), at(0, 180))
 	expect(Number.isFinite(antipodal)).toBeTrue()
 	expect(Math.abs(antipodal - 20003931.4586) / 20003931.4586).toBeLessThan(0.006)
+})
+
+test('same site within the tolerance of latitude and longitude', () => {
+	const site = { latitude: deg(-22.5), longitude: deg(-45.25) }
+
+	expect(sameSite(site, site)).toBeTrue()
+	expect(sameSite(site, { latitude: deg(-22.5099), longitude: deg(-45.2401) })).toBeTrue()
+	expect(sameSite(site, { latitude: deg(-22.5101), longitude: deg(-45.25) })).toBeFalse()
+	expect(sameSite(site, { latitude: deg(-22.5), longitude: deg(-45.2399) })).toBeFalse()
+})
+
+test('same site across the antimeridian', () => {
+	expect(sameSite({ latitude: deg(10), longitude: deg(179.996) }, { latitude: deg(10), longitude: deg(-179.996) })).toBeTrue()
+	expect(sameSite({ latitude: deg(10), longitude: deg(179.99) }, { latitude: deg(10), longitude: deg(-179.99) })).toBeFalse()
+})
+
+test('site distance along the ground', () => {
+	const site = { latitude: deg(-22.5), longitude: deg(-45.25) }
+
+	expect(siteDistance(site, site)).toBe(0)
+	// 0.01° of latitude is about 1.1 km.
+	expect(toKilometer(siteDistance(site, { latitude: deg(-22.51), longitude: deg(-45.25) }))).toBeCloseTo(1.107, 2)
+	expect(toKilometer(siteDistance({ latitude: deg(0), longitude: deg(179.995) }, { latitude: deg(0), longitude: deg(-179.995) }))).toBeCloseTo(1.113, 2)
 })

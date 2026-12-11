@@ -500,6 +500,49 @@ describe('capability keys', () => {
 		arbiter.markCapabilityAvailable(st4Key)
 		expect([sensorKey, st4Key, logicalKey].map((key) => arbiter.availability(key))).toEqual(['available', 'available', 'available'])
 	})
+
+	test('blocks every capability of a duplicate device until the cause is cleared', () => {
+		const arbiter = new ResourceArbiter()
+		const sensor = camera(true)
+		const st4 = guideOutputProxy(sensor)
+		const sensorKey = resourceKey(sensor)
+		const st4Key = resourceKey(st4)
+
+		arbiter.markAvailable({ key: sensorKey, device: sensor })
+		arbiter.markDeviceCause(sensor.hardwareId, 'duplicate', true)
+
+		expect([sensorKey, st4Key].map((key) => arbiter.availability(key))).toEqual(['unavailable', 'unavailable'])
+		expect(arbiter.acquire(owner('owner-1'), [{ key: sensorKey, device: sensor }])).toMatchObject({ ok: false, conflicts: [{ key: sensorKey, by: 'unavailable', causes: ['duplicate'] }] })
+		// A reservation is logical ownership and succeeds, but acquiring through it stays refused.
+		const reserved = arbiter.reserve(session('session-1'), [{ key: st4Key, device: st4 }])
+		expect(reserved.ok).toBeTrue()
+		if (reserved.ok) expect(arbiter.acquire(owner('owner-2'), [{ key: st4Key, device: st4 }], reserved.reservation.token).ok).toBeFalse()
+		if (reserved.ok) reserved.reservation.release()
+
+		// Clearing it keeps any other cause.
+		arbiter.markUnavailable(sensorKey, 'quarantine')
+		arbiter.markDeviceCause(sensor.hardwareId, 'duplicate', false)
+		expect(arbiter.snapshot(sensorKey).causes).toEqual(['quarantine'])
+		expect(arbiter.availability(st4Key)).toBe('available')
+
+		arbiter.markAvailable(sensorKey, 'quarantine')
+		expect(arbiter.availability(sensorKey)).toBe('available')
+	})
+
+	test('blocks a duplicate device marked before its lifecycle associated it', () => {
+		const arbiter = new ResourceArbiter()
+		const sensor = camera(true)
+		const sensorKey = resourceKey(sensor)
+
+		arbiter.markDeviceCause(sensor.hardwareId, 'duplicate', true)
+		arbiter.markAvailable({ key: sensorKey, device: sensor })
+
+		expect(arbiter.availability(sensorKey)).toBe('unavailable')
+		expect(arbiter.acquire(owner('owner-1'), [{ key: sensorKey, device: sensor }]).ok).toBeFalse()
+
+		arbiter.markDeviceCause(sensor.hardwareId, 'duplicate', false)
+		expect(arbiter.acquire(owner('owner-1'), [{ key: sensorKey, device: sensor }]).ok).toBeTrue()
+	})
 })
 
 describe('resource reservation', () => {
