@@ -287,7 +287,7 @@ export async function createSimulatorRig(): Promise<SimulatorRig> {
 	}
 
 	const capturesDir = await fsp.mkdtemp(join(tmpdir(), 'nebulosa-rig-'))
-	const capturer = new CameraCapturer(camera, arbiter, { capturesDir, devices: { mount, focuser, wheel, rotator }, frameGraceTime: 5000, quiesceTimeout: 2000, lateBlobDrainTime: 0 })
+	const capturer = new CameraCapturer(camera, arbiter, { capturesDir, frameGraceTime: 5000, quiesceTimeout: 2000, lateBlobDrainTime: 0 })
 
 	const require = <D>(manager: DeviceManager<D & Device>, name: string) => {
 		const device = manager.get(client, name)

@@ -473,8 +473,7 @@ async function captureAndSolve(
 ): Promise<OperationResult<{ readonly frame: IPolarFrame; readonly runner: IPolarRunnerFrame; readonly solution: PlateSolution } | undefined>> {
 	const { cameraCapturer, captureListener, solver, clock, solverHealth, listener } = services
 	const path = services.auxiliaryPath(stage, index)
-	// A name that resolves no device is snooped as empty.
-	const request = centeringCaptureRequest(options.capture, path, { name: snooped?.name ?? '' })
+	const request = centeringCaptureRequest(options.capture, path, snooped)
 
 	try {
 		listener?.({ type: 'capture', stage, index, pose })

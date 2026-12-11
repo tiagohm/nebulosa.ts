@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
-import { DEFAULT_CAMERA } from '../../../../src/devices/indi/device'
+import { type Client, DEFAULT_CAMERA, DEFAULT_FOCUSER, DEFAULT_MOUNT, DEFAULT_WHEEL, type SnoopedDevices } from '../../../../src/devices/indi/device'
 import { CameraManager } from '../../../../src/devices/indi/manager/camera'
-import type { PropertyState, SetNumberVector } from '../../../../src/devices/indi/types'
+import type { NewTextVector, PropertyState, SetNumberVector } from '../../../../src/devices/indi/types'
 import { client, setupDevice } from './util'
 
 test('resets deleted INDI properties to defaults', () => {
@@ -109,4 +109,38 @@ test('reports every answer to the cooling target with the reading published with
 		['CCD_TEMPERATURE', 'Busy', 12.5],
 		['CCD_TEMPERATURE', 'Ok', -10],
 	])
+})
+
+test('snoops by name only the devices of the camera client', () => {
+	const sent: NewTextVector[] = []
+	const owner: Client = { ...client, sendText: (vector) => sent.push(vector) }
+	const other: Client = { ...client, id: 'other' }
+	const manager = new CameraManager()
+	const camera = setupDevice(structuredClone(DEFAULT_CAMERA), owner)
+	const mount = setupDevice(structuredClone(DEFAULT_MOUNT), other)
+	const focuser = setupDevice(structuredClone(DEFAULT_FOCUSER), owner)
+
+	manager.snoop(camera, mount, focuser)
+
+	// An INDI driver can only snoop devices of its own server, so the mount of another client is cleared.
+	expect(sent).toEqual([{ device: camera.name, name: 'ACTIVE_DEVICES', elements: { ACTIVE_TELESCOPE: '', ACTIVE_ROTATOR: '', ACTIVE_FOCUSER: focuser.name, ACTIVE_FILTER: '' } }])
+})
+
+test('hands the snooped devices themselves to a client that reads them', () => {
+	const snooped: [string, SnoopedDevices][] = []
+	const owner: Client = { ...client, type: 'ALPACA', sendText: () => expect.unreachable(), snoop: (device, devices) => snooped.push([device, devices]) }
+	const other: Client = { ...client, id: 'other' }
+	const manager = new CameraManager()
+	const camera = setupDevice(structuredClone(DEFAULT_CAMERA), owner)
+	const mount = setupDevice(structuredClone(DEFAULT_MOUNT), other)
+	const wheel = setupDevice(structuredClone(DEFAULT_WHEEL), owner)
+
+	manager.snoop(camera, mount, undefined, wheel)
+
+	expect(snooped).toHaveLength(1)
+	expect(snooped[0][0]).toBe(camera.name)
+	expect(snooped[0][1].mount).toBe(mount)
+	expect(snooped[0][1].wheel).toBe(wheel)
+	expect(snooped[0][1].focuser).toBeUndefined()
+	expect(snooped[0][1].rotator).toBeUndefined()
 })

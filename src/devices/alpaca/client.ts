@@ -7,7 +7,7 @@ import { bitpixInBytes } from '../../io/formats/fits/util'
 import { roundToNthDecimal } from '../../math/numerical/math'
 import { type Angle, deg, formatDEC, formatRA, hour, normalizeAngle, toDeg, toHour } from '../../math/units/angle'
 import { handleDefLightVector, handleDefNumberVector, handleDefSwitchVector, handleDefTextVector, handleDelProperty, handleSetBlobVector, handleSetLightVector, handleSetNumberVector, handleSetSwitchVector, handleSetTextVector, type IndiClientHandler } from '../indi/client'
-import type { Camera, Client, Device, Focuser, Mount, Rotator, WeatherSensor, Wheel } from '../indi/device'
+import { type Camera, CLIENT, type Client, type Device, type DeviceType, type Focuser, type Mount, type Rotator, type SnoopedDevices, type WeatherSensor, type Wheel } from '../indi/device'
 import type { DeviceProvider } from '../indi/manager/device'
 import { WEATHER_SENSORS, type WeatherSensorMapping } from '../indi/manager/weather'
 import {
@@ -134,6 +134,11 @@ export class AlpacaClient implements Client {
 		this.#devices.get(vector.device)?.sendSwitch(vector)
 	}
 
+	// Points the snooping of the addressed device wrapper at device references, whatever client each belongs to.
+	snoop(device: string, devices: SnoopedDevices) {
+		this.#devices.get(device)?.snoop(devices)
+	}
+
 	// Queries the server's configured devices and begins polling. Returns false if already started or the
 	// server reports no devices.
 	async start() {
@@ -251,6 +256,9 @@ const DRIVER_INTERFACES: Readonly<Record<Uppercase<AlpacaDeviceType>, string>> =
 	VIDEO: '',
 }
 
+// ACTIVE_DEVICES element of each kind of device a wrapper snoops.
+type AlpacaSnoopedElement = 'ACTIVE_TELESCOPE' | 'ACTIVE_FOCUSER' | 'ACTIVE_FILTER' | 'ACTIVE_ROTATOR'
+
 // INDI property group label for the primary controls tab.
 const MAIN_CONTROL = 'Main Control'
 // INDI property group label for the read-only driver/general info tab.
@@ -302,8 +310,13 @@ abstract class AlpacaDevice {
 	protected readonly driverInfo = makeTextVector('', 'DRIVER_INFO', 'Driver Info', GENERAL_INFO, 'ro', ['DRIVER_INTERFACE', 'Interface', ''], ['DRIVER_EXEC', 'Exec', ''], ['DRIVER_VERSION', 'Version', '1.0'], ['DRIVER_NAME', 'Name', ''], ['DRIVER_UID', 'Unique ID', ''])
 	// Connect/disconnect switch property.
 	protected readonly connection = makeSwitchVector('', 'CONNECTION', 'Connection', MAIN_CONTROL, 'OneOfMany', 'rw', ['CONNECT', 'Connect', false], ['DISCONNECT', 'Disconnect', true])
-	// Names of related devices this one snoops (mount/focuser/wheel/rotator) for cross-device data.
+	// Names of related devices this one snoops (mount/focuser/wheel/rotator) for cross-device data. A device snooped
+	// by reference shows its name here too, even when it belongs to another client.
 	protected readonly snoopDevices = makeTextVector('', 'ACTIVE_DEVICES', 'Snoop devices', MAIN_CONTROL, 'rw', ['ACTIVE_TELESCOPE', 'Mount', ''], ['ACTIVE_FOCUSER', 'Focuser', ''], ['ACTIVE_FILTER', 'Filter Wheel', ''], ['ACTIVE_ROTATOR', 'Rotator', ''])
+
+	// Devices snooped by reference through snoop(), each on whatever client it belongs to, keyed by the ACTIVE_DEVICES
+	// element they fill. An element set by name through an ACTIVE_DEVICES command has none and is resolved on this client.
+	readonly #snooped: Partial<Record<AlpacaSnoopedElement, Device>> = {}
 
 	#hasDeviceState: 0 | boolean = 0 // 0 = not checked yet
 
@@ -356,25 +369,47 @@ abstract class AlpacaDevice {
 		return this.connection.elements.CONNECT.value === true
 	}
 
-	// Resolves the currently snooped mount/wheel/focuser/rotator device, or undefined when unset.
+	// Resolves the currently snooped mount/wheel/focuser/rotator device, or undefined when unset or gone.
 	get activeMount() {
-		if (!this.snoopDevices.elements.ACTIVE_TELESCOPE.value) return undefined
-		return this.client.provider.get(this.client, this.snoopDevices.elements.ACTIVE_TELESCOPE.value, 'mount') as Mount | undefined
+		return this.#activeDevice('ACTIVE_TELESCOPE', 'mount') as Mount | undefined
 	}
 
 	get activeWheel() {
-		if (!this.snoopDevices.elements.ACTIVE_FILTER.value) return undefined
-		return this.client.provider.get(this.client, this.snoopDevices.elements.ACTIVE_FILTER.value, 'wheel') as Wheel | undefined
+		return this.#activeDevice('ACTIVE_FILTER', 'wheel') as Wheel | undefined
 	}
 
 	get activeFocuser() {
-		if (!this.snoopDevices.elements.ACTIVE_FOCUSER.value) return undefined
-		return this.client.provider.get(this.client, this.snoopDevices.elements.ACTIVE_FOCUSER.value, 'focuser') as Focuser | undefined
+		return this.#activeDevice('ACTIVE_FOCUSER', 'focuser') as Focuser | undefined
 	}
 
 	get activeRotator() {
-		if (!this.snoopDevices.elements.ACTIVE_ROTATOR.value) return undefined
-		return this.client.provider.get(this.client, this.snoopDevices.elements.ACTIVE_ROTATOR.value, 'rotator') as Rotator | undefined
+		return this.#activeDevice('ACTIVE_ROTATOR', 'rotator') as Rotator | undefined
+	}
+
+	// Resolves the device snooped in the ACTIVE_DEVICES element `element` as a `type`, or undefined when unset or no
+	// longer present. A device snooped by reference is looked up again by id on its own client, so one its client
+	// dropped is never read and one registered again under the same id is read afresh; a name is resolved on this client.
+	#activeDevice(element: AlpacaSnoopedElement, type: DeviceType) {
+		const device = this.#snooped[element]
+		if (device !== undefined) return this.client.provider.get(device[CLIENT], device.id, type)
+		const name = this.snoopDevices.elements[element].value
+		return name ? this.client.provider.get(this.client, name, type) : undefined
+	}
+
+	// Snoops device references, whatever client each belongs to, and publishes their names in ACTIVE_DEVICES; an
+	// absent one is cleared. Replaces every element, unlike an ACTIVE_DEVICES command, which names devices of this client.
+	snoop({ mount, focuser, wheel, rotator }: SnoopedDevices) {
+		this.#snoop('ACTIVE_TELESCOPE', mount)
+		this.#snoop('ACTIVE_FOCUSER', focuser)
+		this.#snoop('ACTIVE_FILTER', wheel)
+		this.#snoop('ACTIVE_ROTATOR', rotator)
+		this.sendSetProperty(this.snoopDevices)
+	}
+
+	// Snoops `device` by reference in the ACTIVE_DEVICES element `element`, or clears it when absent.
+	#snoop(element: AlpacaSnoopedElement, device: Device | undefined) {
+		this.#snooped[element] = device
+		this.snoopDevices.elements[element].value = device?.name ?? ''
 	}
 
 	// Emits an INDI def* event for a property (dispatching by vector type) and tracks it as defined.
@@ -619,12 +654,16 @@ abstract class AlpacaDevice {
 		for (const key of keys) this.runner.toggleEndpoint(key, false)
 	}
 
-	// Handles an inbound INDI text command. The base only updates the snooped-device names.
+	// Handles an inbound INDI text command. The base only updates the snooped-device names, each naming a device of
+	// this client in place of whatever its element snooped by reference.
 	sendText(vector: NewTextVector) {
 		switch (vector.name) {
 			case 'ACTIVE_DEVICES':
 				for (const type in vector.elements) {
-					if (type in this.snoopDevices.elements) this.snoopDevices.elements[type].value = vector.elements[type]
+					if (type in this.snoopDevices.elements) {
+						this.snoopDevices.elements[type].value = vector.elements[type]
+						this.#snooped[type as AlpacaSnoopedElement] = undefined
+					}
 				}
 
 				this.sendSetProperty(this.snoopDevices)

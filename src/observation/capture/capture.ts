@@ -3,9 +3,9 @@ import { copyFile, link, mkdir, rm } from 'fs/promises'
 import { isAbsolute, join } from 'path'
 import { formatTemporal, temporalAdd, temporalSubtract } from '../../astronomy/time/temporal'
 import { errorMessage } from '../../core/util'
-import { type Camera, CLIENT, type Focuser, type Mount, type Rotator, type Wheel } from '../../devices/indi/device'
+import type { Camera } from '../../devices/indi/device'
 import type { CameraManager } from '../../devices/indi/manager/camera'
-import type { DeviceHandler, DeviceProvider } from '../../devices/indi/manager/device'
+import type { DeviceHandler } from '../../devices/indi/manager/device'
 import type { BlobEncoding, PropertyState } from '../../devices/indi/types'
 import { type FailedOperationResult, failedOperationResult, type OperationContext, type OperationFailureReason, type OperationResult, type OperationScope, successfulOperationResult } from '../../devices/orchestration/operation'
 import { abortableDelay, abortReason } from '../../devices/orchestration/operation.wait'
@@ -120,19 +120,6 @@ export interface CameraCaptureSuspension {
 	readonly ended: Promise<OperationResult<CameraCaptureResult>>
 }
 
-// Device lookups used to resolve the devices a request names for the driver to stamp into frame headers.
-// Each lookup runs on the INDI client of the camera; a name that resolves nothing is snooped as empty.
-export interface CameraCaptureDevices {
-	// Resolves `CameraCaptureStart.mount`.
-	readonly mount?: DeviceProvider<Mount>
-	// Resolves `CameraCaptureStart.focuser`.
-	readonly focuser?: DeviceProvider<Focuser>
-	// Resolves `CameraCaptureStart.wheel`.
-	readonly wheel?: DeviceProvider<Wheel>
-	// Resolves `CameraCaptureStart.rotator`.
-	readonly rotator?: DeviceProvider<Rotator>
-}
-
 // Collaborators and physical timeouts of a capturer. Every duration is in milliseconds; a negative one is zero.
 export interface CameraCapturerOptions {
 	// Directory used for automatic frame paths: auto-saved frames without a usable `savePath`, and the path a
@@ -147,8 +134,6 @@ export interface CameraCapturerOptions {
 	// `writeFrameExclusively`. The camera lease is retained until it settles, and a rejection fails the capture.
 	// A capture can replace it with `CameraCaptureHooks.write`.
 	readonly write?: CameraFrameWriter
-	// Resolves the devices a request names for header snooping. Without a lookup, its device is not snooped.
-	readonly devices?: CameraCaptureDevices
 	// Time allowed after the requested exposure for the exposure completion and BLOB rendezvous. Default 30000.
 	readonly frameGraceTime?: number
 	// Maximum time to wait for a stopped exposure to become idle during cleanup. Default 5000.
@@ -430,7 +415,7 @@ export class CameraCapturer implements DeviceHandler<Camera>, Disposable {
 
 			const hold = suspendable ? cameraHold(context, key, camera) : undefined
 
-			const current = new CameraCaptureSession(context, camera, structuredClone(request), {
+			const current = new CameraCaptureSession(context, camera, copyCaptureRequest(request), {
 				cameraManager: this.cameraManager,
 				options: this.options,
 				listener,
@@ -640,7 +625,7 @@ class CameraCaptureSession {
 		})
 	}
 
-	// Snoops the named devices, then executes frames through exposure+BLOB processing and delay.
+	// Snoops the request's devices, then executes frames through exposure+BLOB processing and delay.
 	async run(): Promise<OperationResult<CameraCaptureResult>> {
 		if (!this.camera.connected) return this.#finishFailure('disconnected')
 		if (this.#requestFailure !== undefined) return this.#finishFailure('commandFailed', this.#requestFailure)
@@ -865,17 +850,12 @@ class CameraCaptureSession {
 		}
 	}
 
-	// Tells the driver which devices to stamp into the frame headers. The devices are resolved, never acquired:
-	// the driver only reads them, so requiring ownership would make a capture conflict with whoever is slewing
-	// the mount or moving the focuser. A device the request does not name, or no lookup resolves, is cleared.
+	// Tells the camera which devices to stamp into the frame headers. The devices are read, never acquired: the
+	// camera only reads them, so requiring ownership would make a capture conflict with whoever is slewing the
+	// mount or moving the focuser. A device the request does not give is cleared, and one an INDI driver cannot
+	// snoop, because it belongs to another client than the camera, is cleared for that driver.
 	#snoop() {
-		const request = this.#request
-		const devices = this.sessionContext.options.devices
-		const client = this.camera[CLIENT]
-		const mount = request.mount ? devices?.mount?.get(client, request.mount) : undefined
-		const focuser = request.focuser ? devices?.focuser?.get(client, request.focuser) : undefined
-		const wheel = request.wheel ? devices?.wheel?.get(client, request.wheel) : undefined
-		const rotator = request.rotator ? devices?.rotator?.get(client, request.rotator) : undefined
+		const { mount, focuser, wheel, rotator } = this.#request
 		this.sessionContext.cameraManager.snoop(this.camera, mount, focuser, wheel, rotator)
 	}
 
@@ -1355,6 +1335,13 @@ function cameraHold(context: OperationContext, key: ResourceKey, camera: Camera)
 			await hold.result
 		},
 	}
+}
+
+// Copy of a capture request a session owns: every setting is cloned, so a later mutation of the caller's request
+// alters nothing, while the snooped devices are kept by reference, since they are the live devices to read.
+function copyCaptureRequest(request: CameraCaptureStart): CameraCaptureStart {
+	const { mount, focuser, wheel, rotator, ...settings } = request
+	return { ...structuredClone(settings), mount, focuser, wheel, rotator }
 }
 
 // Why a capture request cannot run, or undefined when it can.

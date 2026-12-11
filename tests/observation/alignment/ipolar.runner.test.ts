@@ -183,9 +183,9 @@ class FakeRig {
 	}
 
 	readonly capturer = {
-		start: (scope: OperationScope, _camera: Camera, request: { readonly mount?: string }) => {
+		start: (scope: OperationScope, _camera: Camera, request: { readonly mount?: { readonly name: string } }) => {
 			const { signal } = scope as OperationContext
-			this.snooped.push(request.mount ?? '')
+			this.snooped.push(request.mount?.name ?? '')
 			const result = ((): Promise<OperationResult<CameraCaptureResult>> => {
 				if (signal.aborted) return Promise.resolve(failedOperationResult('aborted'))
 				const exposureStartedAt = this.clock.wall

@@ -1,4 +1,4 @@
-import type { CameraTransferFormat, FrameType } from '../../devices/indi/device'
+import type { CameraTransferFormat, Focuser, FrameType, Mount, Rotator, Wheel } from '../../devices/indi/device'
 
 // Request, progress, clock, and frame shapes of a camera capture, with the exposure-time unit conversions they
 // rely on. Exposure times travel in the unit the caller chose, the inter-frame delay is in seconds, every
@@ -40,7 +40,8 @@ export const SYSTEM_CAMERA_CAPTURE_CLOCK: CameraCaptureClock = {
 	monotonicNow: () => performance.now(),
 }
 
-// Capture request. It is copied when a capture starts, so mutating it afterwards never alters a running capture.
+// Capture request. Its settings are copied when a capture starts, so mutating them afterwards never alters a running
+// capture; its snooped devices are kept by reference, since they are the live devices whose state is stamped.
 export interface CameraCaptureStart {
 	// Exposure time of one frame, in `exposureTimeUnit`; must be positive and finite.
 	exposureTime: number
@@ -91,14 +92,16 @@ export interface CameraCaptureStart {
 	// Path the processed frame is published under when it is not the file that was written, such as the final
 	// name of a frame written into a temporary that is renamed afterwards.
 	publishPath?: string
-	// Name of the mount whose state the driver stamps into the frame headers.
-	mount?: string
-	// Name of the filter wheel whose state the driver stamps into the frame headers.
-	wheel?: string
-	// Name of the focuser whose state the driver stamps into the frame headers.
-	focuser?: string
-	// Name of the rotator whose state the driver stamps into the frame headers.
-	rotator?: string
+	// Mount whose state is stamped into the frame headers. It may belong to another client than the camera: an
+	// Alpaca camera reads it wherever it is, while an INDI driver can only snoop a device of its own server and
+	// stamps none for one of another client.
+	mount?: Mount
+	// Filter wheel whose state is stamped into the frame headers, on any client as `mount`.
+	wheel?: Wheel
+	// Focuser whose state is stamped into the frame headers, on any client as `mount`.
+	focuser?: Focuser
+	// Rotator whose state is stamped into the frame headers, on any client as `mount`.
+	rotator?: Rotator
 	// Payload format the driver transfers.
 	transferFormat: CameraTransferFormat
 	// Whether the driver compresses the payload.

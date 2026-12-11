@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { dirname, join } from 'path'
 import type { FocuserMover } from '../../../src/devices/commanders/focuser'
-import type { Camera, Focuser } from '../../../src/devices/indi/device'
+import type { Camera, Focuser, Mount, Rotator, Wheel } from '../../../src/devices/indi/device'
 import { failedOperationResult, type OperationContext, OperationCoordinator, type OperationResult, type OperationScope, successfulOperationResult } from '../../../src/devices/orchestration/operation'
 import type { CooperativeJobHealth } from '../../../src/devices/orchestration/operation.wait'
 import { ResourceArbiter, resourceKey } from '../../../src/devices/orchestration/resource'
@@ -382,12 +382,13 @@ test('I46: the autofocus runner imports no star detector, solver or binding and 
 
 describe('auxiliary frames', () => {
 	test('each capture is one FITS auto-saved at the caller path with the focuser snooped, measured only after its result, and removed after the measurement', async () => {
-		const { run, captures, measures, directory, clock } = harness()
+		const { run, captures, measures, directory, clock, focuser } = harness()
 		await run()
 
 		for (const [i, capture] of captures.entries()) {
-			expect(capture.request).toEqual(autoFocusCaptureRequest(CAPTURE, join(directory, `af.${i + 1}.fit`), { name: 'Fake Focuser' }))
-			expect(capture.request).toMatchObject({ transferFormat: 'FITS', autoSave: true, exposureMode: 'single', count: 1, delay: 0, autoSubFolderMode: 'off', outputPath: directory, outputName: `af.${i + 1}.fit`, focuser: 'Fake Focuser' })
+			expect(capture.request).toEqual(autoFocusCaptureRequest(CAPTURE, join(directory, `af.${i + 1}.fit`), focuser.focuser))
+			expect(capture.request).toMatchObject({ transferFormat: 'FITS', autoSave: true, exposureMode: 'single', count: 1, delay: 0, autoSubFolderMode: 'off', outputPath: directory, outputName: `af.${i + 1}.fit` })
+			expect(capture.request.focuser).toBe(focuser.focuser)
 			expect(capture.hooks).toEqual({ clock })
 		}
 
@@ -398,11 +399,20 @@ describe('auxiliary frames', () => {
 	})
 
 	test('the mount, filter wheel and rotator of the capture settings are snooped with the focuser of the run', async () => {
-		const { run, captures } = harness()
-		await run({ capture: { ...CAPTURE, mount: 'Fake Mount', wheel: 'Fake Wheel', rotator: 'Fake Rotator' } })
+		const { run, captures, focuser } = harness()
+		const mount = { name: 'Fake Mount' } as Mount
+		const wheel = { name: 'Fake Wheel' } as Wheel
+		const rotator = { name: 'Fake Rotator' } as Rotator
+		await run({ capture: { ...CAPTURE, mount, wheel, rotator } })
 
 		expect(captures.length).toBeGreaterThan(0)
-		for (const capture of captures) expect(capture.request).toMatchObject({ mount: 'Fake Mount', focuser: 'Fake Focuser', wheel: 'Fake Wheel', rotator: 'Fake Rotator' })
+
+		for (const { request } of captures) {
+			expect(request.mount).toBe(mount)
+			expect(request.focuser).toBe(focuser.focuser)
+			expect(request.wheel).toBe(wheel)
+			expect(request.rotator).toBe(rotator)
+		}
 	})
 
 	test("'keep' preserves every auxiliary frame", async () => {

@@ -1,5 +1,5 @@
 import type { CfaPattern } from '../../../imaging/model/types'
-import { type Camera, type CameraTransferFormat, CLIENT, type Client, DEFAULT_CAMERA, DeviceInterfaceType, type Focuser, type FrameType, type Mount, type Rotator, type Wheel } from '../device'
+import { type Camera, type CameraTransferFormat, CLIENT, type Client, DEFAULT_CAMERA, type Device, DeviceInterfaceType, type Focuser, type FrameType, type Mount, type Rotator, type Wheel } from '../device'
 import type { DefBlobVector, DefNumberVector, DefSwitchVector, DefTextVector, DelProperty, SetBlobVector, SetNumberVector, SetSwitchVector, SetTextVector } from '../types'
 import { DeviceManager, handleMinMaxValue, handleNumberValue, handleSwitchValue, handleTextValue, resetDeviceValue } from './device'
 
@@ -11,6 +11,11 @@ const CAMERA_TRANSFER_FORMATS: ReadonlySet<string> = new Set<CameraTransferForma
 // Whether a CCD_TRANSFER_FORMAT element suffix is a known transfer format.
 function isCameraTransferFormat(format: string): format is CameraTransferFormat {
 	return CAMERA_TRANSFER_FORMATS.has(format)
+}
+
+// Name under which a driver on `client` snoops `device`: its name when it belongs to that client, else empty.
+function snoopedName(client: Client, device?: Device) {
+	return device !== undefined && device[CLIENT] === client ? device.name : ''
 }
 
 // Manager for cameras. Command methods drive exposure, cooling, frame/subframe, binning, gain/offset and
@@ -89,8 +94,18 @@ export class CameraManager extends DeviceManager<Camera> {
 		client.sendSwitch({ device: camera.name, name: 'CCD_ABORT_EXPOSURE', elements: { ABORT: true } })
 	}
 
+	// Tells `camera` which devices to stamp into its frame headers; an absent device is cleared. A client that reads the
+	// snooped devices itself (Alpaca) keeps the references, whatever client each belongs to. Otherwise the driver is
+	// sent their names through ACTIVE_DEVICES, and a device of another client is sent as empty, since an INDI driver
+	// can only snoop devices of its own server.
 	snoop(camera: Camera, mount?: Mount, focuser?: Focuser, wheel?: Wheel, rotator?: Rotator) {
-		camera[CLIENT]!.sendText({ device: camera.name, name: 'ACTIVE_DEVICES', elements: { ACTIVE_TELESCOPE: mount?.name ?? '', ACTIVE_ROTATOR: rotator?.name ?? '', ACTIVE_FOCUSER: focuser?.name ?? '', ACTIVE_FILTER: wheel?.name ?? '' } })
+		const client = camera[CLIENT]!
+
+		if (client.snoop !== undefined) {
+			client.snoop(camera.name, { mount, focuser, wheel, rotator })
+		} else {
+			client.sendText({ device: camera.name, name: 'ACTIVE_DEVICES', elements: { ACTIVE_TELESCOPE: snoopedName(client, mount), ACTIVE_ROTATOR: snoopedName(client, rotator), ACTIVE_FOCUSER: snoopedName(client, focuser), ACTIVE_FILTER: snoopedName(client, wheel) } })
+		}
 	}
 
 	// Applies camera switch vectors: cooler on/off, capture/readout format, transfer formats, abort exposure, and

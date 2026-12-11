@@ -87,7 +87,6 @@ function createCapturer(options: Partial<CameraCapturerOptions> = {}, resourceAr
 	return new CameraCapturer(cameraManager, resourceArbiter, {
 		capturesDir,
 		publish: (frame, path) => published.set(path, frame),
-		devices: { mount: mountManager, focuser: focuserManager, wheel: wheelManager, rotator: rotatorManager },
 		frameGraceTime: 5000,
 		quiesceTimeout: 2000,
 		lateBlobDrainTime: 0,
@@ -434,10 +433,10 @@ describe('successful captures', () => {
 	test('applies camera, device, save, transfer, and compression options and writes XISF', async () => {
 		const savePath = await mkdtemp(join(capturesDir, 'capture-'))
 		const camera = await connected()
-		const mount = mountManager.get(client, 'Mount Simulator')
-		const wheel = wheelManager.get(client, 'Wheel Simulator')
-		const focuser = focuserManager.get(client, 'Focuser Simulator')
-		const rotator = rotatorManager.get(client, 'Rotator Simulator')
+		const mount = mountManager.get(client, 'Mount Simulator')!
+		const wheel = wheelManager.get(client, 'Wheel Simulator')!
+		const focuser = focuserManager.get(client, 'Focuser Simulator')!
+		const rotator = rotatorManager.get(client, 'Rotator Simulator')!
 		const snoop = spyOn(cameraManager, 'snoop')
 		const compression = spyOn(cameraManager, 'compression')
 		const recording = recorder()
@@ -459,10 +458,10 @@ describe('successful captures', () => {
 			autoSave: true,
 			savePath,
 			autoSubFolderMode: 'midnight',
-			mount: 'Mount Simulator',
-			wheel: 'Wheel Simulator',
-			focuser: 'Focuser Simulator',
-			rotator: 'Rotator Simulator',
+			mount,
+			wheel,
+			focuser,
+			rotator,
 			transferFormat: 'XISF',
 			compressed: true,
 		})
@@ -609,7 +608,7 @@ describe('successful captures', () => {
 			await waitUntil(() => focuser.position.value === 54321 && Math.abs(rotator.angle.value - 123.45) < 1e-6 && wheel.position === 4 && !wheel.moving, 5000, 10)
 
 			const recording = recorder()
-			const result = await capturer.start(coordinator, camera, request({ width: 24, height: 18, mount: mount.name, wheel: wheel.name, focuser: focuser.name, rotator: rotator.name }), { listener: recording.listener }).result
+			const result = await capturer.start(coordinator, camera, request({ width: 24, height: 18, mount, wheel, focuser, rotator }), { listener: recording.listener }).result
 			const { image } = await readPublishedImage(recording.paths[0])
 
 			expect(result.ok).toBeTrue()
@@ -627,21 +626,25 @@ describe('successful captures', () => {
 		}
 	})
 
-	test('resolves snooped devices only through the configured lookups', async () => {
+	test('snoops the devices of the request themselves, not copies', async () => {
 		const camera = await connected()
-		const mount = mountManager.get(client, 'Mount Simulator')
+		const mount = mountManager.get(client, 'Mount Simulator')!
+		const focuser = focuserManager.get(client, 'Focuser Simulator')!
 		const snoop = spyOn(cameraManager, 'snoop')
-		const bare = createCapturer({ devices: undefined })
 
 		try {
-			expect((await bare.start(coordinator, camera, request({ mount: 'Mount Simulator', focuser: 'Focuser Simulator' })).result).ok).toBeTrue()
+			expect((await capturer.start(coordinator, camera, request()).result).ok).toBeTrue()
 			expect(snoop).toHaveBeenLastCalledWith(camera, undefined, undefined, undefined, undefined)
 
-			expect((await capturer.start(coordinator, camera, request({ mount: 'Mount Simulator', wheel: 'Missing Wheel' })).result).ok).toBeTrue()
-			expect(snoop).toHaveBeenLastCalledWith(camera, mount, undefined, undefined, undefined)
+			// The settings of the request are copied when the capture starts, but its devices must stay the live ones.
+			expect((await capturer.start(coordinator, camera, request({ mount, focuser })).result).ok).toBeTrue()
+			const [, snoopedMount, snoopedFocuser, snoopedWheel, snoopedRotator] = snoop.mock.lastCall!
+			expect(snoopedMount).toBe(mount)
+			expect(snoopedFocuser).toBe(focuser)
+			expect(snoopedWheel).toBeUndefined()
+			expect(snoopedRotator).toBeUndefined()
 		} finally {
 			snoop.mockRestore()
-			bare.dispose()
 		}
 	})
 
@@ -1675,7 +1678,7 @@ describe('operation trees', () => {
 			const handle = capturer.start(coordinator, camera, request({ exposureMode: 'loop', exposureTime: 200 }), { listener: active.listener })
 			expect((await handle.started).ok).toBeTrue()
 
-			const conflicting = capturer.start(coordinator, camera, request({ mount: 'Mount Simulator' }), { listener: rejected.listener })
+			const conflicting = capturer.start(coordinator, camera, request({ mount: mountManager.get(client, 'Mount Simulator') }), { listener: rejected.listener })
 			expect(await conflicting.started).toMatchObject(failedOperationResult('busy'))
 			expect(await conflicting.result).toMatchObject(failedOperationResult('busy'))
 			expect(rejected.states).toEqual(['error', 'idle'])

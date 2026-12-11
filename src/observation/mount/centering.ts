@@ -576,9 +576,10 @@ export function solveResult(outcome: CooperativeJobOutcome<PlateSolution | undef
 }
 
 // Capture request of one auxiliary frame at `path`: the camera settings with every operational field fixed (one
-// FITS frame, auto-saved under the exact name), the mount snooped so the solver may read its pointing hint, and the
-// rotator, when given, so the frame carries its angle (ROTATANG) for diagnostics; the loop itself reads the device.
-export function centeringCaptureRequest(capture: CenteringCaptureOptions, path: string, mount: Pick<Mount, 'name'>, rotator?: Pick<Rotator, 'name'>): CameraCaptureStart {
+// FITS frame, auto-saved under the exact name), the mount, when given, snooped so the solver may read its pointing
+// hint, and the rotator, when given, so the frame carries its angle (ROTATANG) for diagnostics; the loop itself reads
+// the device.
+export function centeringCaptureRequest(capture: CenteringCaptureOptions, path: string, mount: Mount | undefined, rotator?: Rotator): CameraCaptureStart {
 	const { exposureTime, exposureTimeUnit, frameType, x, y, width, height, subframe, binX, binY, frameFormat, gain, offset, compressed } = capture
 
 	return {
@@ -605,8 +606,8 @@ export function centeringCaptureRequest(capture: CenteringCaptureOptions, path: 
 		autoSubFolderMode: 'off',
 		outputPath: dirname(path),
 		outputName: basename(path),
-		mount: mount.name,
-		...(rotator !== undefined && { rotator: rotator.name }),
+		mount,
+		rotator,
 	}
 }
 

@@ -132,7 +132,8 @@ describe('DARV measurement', () => {
 			{ direction, seconds: 60 },
 			{ direction: reverse, seconds: 60 },
 		])
-		expect(rig.requests[0]).toMatchObject({ exposureTime: 129, exposureTimeUnit: 'second', frameType: 'LIGHT', count: 1, outputName: 'darv.fit', mount: 'Fake Mount' })
+		expect(rig.requests[0]).toMatchObject({ exposureTime: 129, exposureTimeUnit: 'second', frameType: 'LIGHT', count: 1, outputName: 'darv.fit' })
+		expect(rig.requests[0].mount).toBe(rig.mount)
 		expect(result.value.direction).toBe(direction)
 		expect(result.value.timing).toEqual({ exposure: 129, leading: 3, outbound: 60, turnaround: 0, inbound: 60, trailing: 6 })
 		expect(rig.events.map((e) => (e.type === 'phase' ? e.phase : e.type))).toEqual(['slewRate', 'exposing', 'outbound', 'reversing', 'inbound', 'finishing'])

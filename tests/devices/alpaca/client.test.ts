@@ -1,14 +1,23 @@
 import { describe, expect, test } from 'bun:test'
-import { timeYMDHMS } from '../../../src/astronomy/time/time'
-import { makeFitsFromImageBytes } from '../../../src/devices/alpaca/client'
-import { makeImageBytesFromFits } from '../../../src/devices/alpaca/server'
-import { DEFAULT_CAMERA, DEFAULT_FOCUSER, DEFAULT_MOUNT, DEFAULT_ROTATOR, DEFAULT_WHEEL } from '../../../src/devices/indi/device'
+import { equatorialToJ2000 } from '../../../src/astronomy/coordinates/coordinate'
+import { timeNow, timeYMDHMS } from '../../../src/astronomy/time/time'
+import { AlpacaClient, makeFitsFromImageBytes } from '../../../src/devices/alpaca/client'
+import { AlpacaServer, makeImageBytesFromFits } from '../../../src/devices/alpaca/server'
+import { IndiClientHandlerSet } from '../../../src/devices/indi/client'
+import { DEFAULT_CAMERA, DEFAULT_FOCUSER, DEFAULT_MOUNT, DEFAULT_ROTATOR, DEFAULT_WHEEL, type Device } from '../../../src/devices/indi/device'
+import { CameraManager } from '../../../src/devices/indi/manager/camera'
+import type { DeviceProvider } from '../../../src/devices/indi/manager/device'
+import { MountManager } from '../../../src/devices/indi/manager/mount'
+import { CameraSimulator } from '../../../src/devices/indi/simulator/camera'
+import { ClientSimulator } from '../../../src/devices/indi/simulator/client'
+import { MountSimulator } from '../../../src/devices/indi/simulator/mount'
 import { readImageFromBuffer } from '../../../src/imaging/model/image'
 import { debayer } from '../../../src/imaging/processing/debayer'
 import type { FitsHeader } from '../../../src/io/formats/fits/fits'
-import { deg, hour } from '../../../src/math/units/angle'
+import { deg, formatRA, hour, normalizeAngle, toDeg } from '../../../src/math/units/angle'
 import { downloadPerTag } from '../../download'
 import { saveImageAndCompareHash } from '../../imaging/util'
+import { CameraFrameReceiver, waitUntil } from '../../util'
 
 const NOW = timeYMDHMS(2026, 2, 18, 12, 0, 0)
 
@@ -193,3 +202,68 @@ function expectHeader(header: FitsHeader) {
 	expect(header.OFFSET).toBe(3)
 	expect(header['CCD-TEMP']).toBe(25)
 }
+
+describe('snooping', () => {
+	test('an Alpaca camera stamps the mount of another client into its frame headers', async () => {
+		// Behind the Alpaca server: a simulated camera on its own INDI client.
+		const remoteCameraManager = new CameraManager()
+		const remoteHandler = new IndiClientHandlerSet()
+		remoteHandler.add(remoteCameraManager)
+		using remoteClient = new ClientSimulator('alpaca.snoop.remote', remoteHandler)
+		using cameraSimulator = new CameraSimulator('Camera', remoteClient)
+		const server = new AlpacaServer({ camera: remoteCameraManager, deviceNumberProvider: () => 0 })
+		server.start('127.0.0.1', 0)
+
+		// This side: the camera through an Alpaca client, and a mount on another, unrelated client.
+		const cameraManager = new CameraManager()
+		const mountManager = new MountManager()
+		const frameReceiver = new CameraFrameReceiver()
+		const handler = new IndiClientHandlerSet()
+		handler.add(cameraManager)
+		handler.add(mountManager)
+		cameraManager.addHandler(frameReceiver)
+		const provider: DeviceProvider<Device> = { get: (client, id, type) => (type === 'camera' ? cameraManager.get(client, id) : type === 'mount' ? mountManager.get(client, id) : undefined) }
+		const schedulePoll = (poll: () => Promise<void>) => {
+			const timer = setInterval(() => void poll(), 50)
+			void poll()
+			return { [Symbol.dispose]: () => clearInterval(timer) }
+		}
+		using alpaca = new AlpacaClient(`http://127.0.0.1:${server.port}`, { handler, schedulePoll }, provider)
+		using mountClient = new ClientSimulator('alpaca.snoop.mount', handler)
+		using mountSimulator = new MountSimulator('Mount', mountClient)
+
+		try {
+			expect(await alpaca.start()).toBeTrue()
+			await waitUntil(() => cameraManager.list(alpaca).size === 1)
+			const [camera] = cameraManager.list(alpaca)
+			const mount = mountManager.get(mountClient, mountSimulator.name)!
+			cameraManager.connect(camera)
+			mountManager.connect(mount)
+			await waitUntil(() => camera.connected && mount.connected && camera.frame.width.max > 0, 10000, 50)
+
+			mountManager.geographicCoordinate(mount, { latitude: deg(-22), longitude: deg(-45), elevation: 900 })
+			await waitUntil(() => Math.abs(mount.geographicCoordinate.latitude - deg(-22)) < 1e-9 && Math.abs(mount.geographicCoordinate.longitude - deg(-45)) < 1e-9)
+			// An hour east of the meridian (hour angle -1 h), whatever the wall clock says, puts the tube on a known pier side.
+			mountSimulator.syncTo(normalizeAngle(mountSimulator.siderealTimeAt(mountSimulator.utcTime) + hour(1)), deg(-30))
+			mountSimulator.setTrackingEnabled(true)
+			await waitUntil(() => mount.pierSide === 'WEST' && mount.tracking)
+
+			cameraManager.snoop(camera, mount)
+
+			cameraManager.startExposure(camera, 0.05)
+			await waitUntil(() => frameReceiver.length > 0, 10000, 50)
+			const header = (await readImageFromBuffer(frameReceiver.lastFrame))!.header
+			const [rightAscension, declination] = equatorialToJ2000(mount.equatorialCoordinate.rightAscension, mount.equatorialCoordinate.declination, timeNow())
+
+			expect(header.TELESCOP).toBe(mount.name)
+			expect(header.SITELAT).toBeCloseTo(-22, 6)
+			expect(header.SITELONG).toBeCloseTo(-45, 6)
+			expect(header.RA).toBeCloseTo(toDeg(normalizeAngle(rightAscension)), 2)
+			expect(header.DEC).toBeCloseTo(toDeg(declination), 2)
+			expect(header.OBJCTRA).toBe(formatRA(deg(header.RA as number)))
+			expect(header.PIERSIDE).toBe('WEST')
+		} finally {
+			server.stop()
+		}
+	}, 30000)
+})

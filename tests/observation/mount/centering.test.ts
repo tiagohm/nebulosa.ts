@@ -529,8 +529,10 @@ describe('centering loop', () => {
 	})
 
 	test('auxiliary capture request: one FITS frame at the exact path, the camera settings, the mount snooped', () => {
-		const request = centeringCaptureRequest(CAPTURE, join('aux', 'centering', 'run.1.fit'), { name: 'Mount Simulator' })
-		expect(request).toMatchObject({ ...CAPTURE, exposureMode: 'single', count: 1, delay: 0, transferFormat: 'FITS', autoSave: true, autoSubFolderMode: 'off', outputPath: join('aux', 'centering'), outputName: 'run.1.fit', mount: 'Mount Simulator' })
+		const mount = new FakeMount([0, 0], 0, 0).mount
+		const request = centeringCaptureRequest(CAPTURE, join('aux', 'centering', 'run.1.fit'), mount)
+		expect(request).toMatchObject({ ...CAPTURE, exposureMode: 'single', count: 1, delay: 0, transferFormat: 'FITS', autoSave: true, autoSubFolderMode: 'off', outputPath: join('aux', 'centering'), outputName: 'run.1.fit' })
+		expect(request.mount).toBe(mount)
 		expect(request.publishPath).toBeUndefined()
 
 		// @ts-expect-error the transfer format is fixed to FITS, never configured.
@@ -786,8 +788,8 @@ describe('centering with a rotator', () => {
 		const rotator = new FakeRotator(100)
 		const { run, starts } = rotationHarness(new FakeMount([TARGET.rightAscension, TARGET.declination], 0, 0), rotator, { sense: 1, offset: 0 })
 		await run(100)
-		expect(starts[0].request.rotator).toBe('Fake Rotator')
-		expect(centeringCaptureRequest(CAPTURE, 'a.fit', { name: 'M' }).rotator).toBeUndefined()
+		expect(starts[0].request.rotator).toBe(rotator.rotator)
+		expect(centeringCaptureRequest(CAPTURE, 'a.fit', new FakeMount([0, 0], 0, 0).mount).rotator).toBeUndefined()
 	})
 
 	test('a mirrored field rotates the other way and is learned as such', async () => {

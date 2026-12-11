@@ -91,6 +91,22 @@ export interface Client extends ClientInfo, Disposable {
 	readonly sendText: (vector: NewTextVector) => void
 	readonly sendNumber: (vector: NewNumberVector) => void
 	readonly sendSwitch: (vector: NewSwitchVector) => void
+	// Points the snooping of the device named `device` at `devices`, each on whatever client it belongs to. Only a
+	// client whose devices read the snooped devices themselves implements it, as the Alpaca client does; an INDI
+	// driver can only snoop devices of its own server, so an INDI client is told names through ACTIVE_DEVICES instead.
+	readonly snoop?: (device: string, devices: SnoopedDevices) => void
+}
+
+// Devices a camera stamps into its frame headers, each on whatever client it belongs to; an absent one is cleared.
+export interface SnoopedDevices {
+	// Mount whose pointing, pier side and site are stamped.
+	readonly mount?: Mount
+	// Focuser whose position and temperature are stamped.
+	readonly focuser?: Focuser
+	// Filter wheel whose current filter is stamped.
+	readonly wheel?: Wheel
+	// Rotator whose angle is stamped.
+	readonly rotator?: Rotator
 }
 
 // Driver identification reported by a device.

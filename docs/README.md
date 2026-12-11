@@ -12734,7 +12734,7 @@ manager.connect(camera)
 await waitUntil(() => camera.connected)
 manager.enableBlob(camera)
 
-// mount, focuser, wheel, rotator: optional devices of their managers, whose state the driver stamps into the frame header.
+// mount, focuser, wheel, rotator: optional devices, on any client, whose state is stamped into the frame header; an INDI driver only snoops those of its own server.
 manager.snoop(camera, mount, focuser, wheel, rotator)
 
 // Cool the sensor to -10 °C; camera.coolerPower is in percent.

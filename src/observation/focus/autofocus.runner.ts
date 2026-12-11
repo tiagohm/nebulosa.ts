@@ -30,8 +30,8 @@ import { AutoFocus, type AutoFocusOptions, type AutoFocusStep } from './autofocu
 // in pixels, configured durations are seconds turned into milliseconds only at the clock. Each capture allocates its
 // request and a few small objects.
 
-// Camera settings of an autofocus frame, with the names of the mount, filter wheel and rotator the driver stamps into its
-// header (an absent one is cleared). Every operational field (mode, count, delay, transfer format, destination) is fixed
+// Camera settings of an autofocus frame, with the mount, filter wheel and rotator whose state is stamped into its header
+// (an absent one is cleared). Every operational field (mode, count, delay, transfer format, destination) is fixed
 // by the autofocus, and the focuser snooped is always the one the run moves.
 export type AutoFocusCaptureOptions = Readonly<Pick<CameraCaptureStart, 'exposureTime' | 'exposureTimeUnit' | 'frameType' | 'x' | 'y' | 'width' | 'height' | 'subframe' | 'binX' | 'binY' | 'frameFormat' | 'gain' | 'offset' | 'compressed' | 'mount' | 'wheel' | 'rotator'>>
 
@@ -251,8 +251,8 @@ function measureResult(outcome: CooperativeJobOutcome<number | undefined>, signa
 
 // Capture request of one autofocus frame at `path`: the camera settings with every operational field fixed (one FITS
 // frame, auto-saved under the exact name) and the focuser snooped, so the header records the position it was taken at,
-// along with the mount, filter wheel and rotator the settings name.
-export function autoFocusCaptureRequest(capture: AutoFocusCaptureOptions, path: string, focuser: Pick<Focuser, 'name'>): CameraCaptureStart {
+// along with the mount, filter wheel and rotator the settings give.
+export function autoFocusCaptureRequest(capture: AutoFocusCaptureOptions, path: string, focuser: Focuser): CameraCaptureStart {
 	const { exposureTime, exposureTimeUnit, frameType, x, y, width, height, subframe, binX, binY, frameFormat, gain, offset, compressed, mount, wheel, rotator } = capture
 
 	return {
@@ -280,7 +280,7 @@ export function autoFocusCaptureRequest(capture: AutoFocusCaptureOptions, path: 
 		outputPath: dirname(path),
 		outputName: basename(path),
 		mount,
-		focuser: focuser.name,
+		focuser,
 		wheel,
 		rotator,
 	}
