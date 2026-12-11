@@ -14926,10 +14926,11 @@ console.log(isCompressedImageHeader({ ZIMAGE: true }), uncompressedWidthKeyword(
 
 ### FITS Header Completion
 
-A camera driver writes the header of a frame from what it knows itself, so keywords of devices it cannot read, or the name of the object the operator chose, are missing from the file it sends. `completeFitsHeader` adds cards to the primary header of an encoded FITS file without decoding its pixels: a keyword already present is kept unless it is listed to be replaced, structural keywords are never touched, and the cards go before `END`, in the padding of the last header block when they fit, otherwise in whole new 2880-byte blocks with the data and every following HDU shifted unchanged. A `CHECKSUM` the header loses is removed, since the header it covered changed, while `DATASUM` stays valid. A file it cannot complete safely (not FITS, a tile-compressed or empty primary, no `END`) returns `undefined`, so the caller keeps the original bytes.
+A camera driver writes the header of a frame from what it knows itself, so keywords of devices it cannot read, or the name of the object the operator chose, are missing from the file it sends. `completeFitsHeader` adds cards to the primary header of an encoded FITS file without decoding its pixels: a keyword already present is kept unless it is listed to be replaced, structural keywords are never touched, and the cards go before `END`, in the padding of the last header block when they fit, otherwise in whole new 2880-byte blocks. Only the header is built anew: the data and every following HDU come back as a view of the input, written after the header (`writeFrameExclusively` takes both parts), so a frame of hundreds of megabytes is never copied. A `CHECKSUM` the header loses is removed, since the header it covered changed, while `DATASUM` stays valid. A file it cannot complete safely (not FITS, a tile-compressed or empty primary, no `END`) returns `undefined`, so the caller keeps the original bytes.
 
 ```ts
 import { completeFitsHeader } from 'nebulosa/src/io/formats/fits/completion'
+import { writeFrameExclusively } from 'nebulosa/src/observation/capture/capture'
 
 // data: Buffer — a FITS frame as the driver sent it, with its own OBJECT and FILTER.
 const completed = completeFitsHeader(
@@ -14941,7 +14942,8 @@ const completed = completeFitsHeader(
 	],
 	{ replace: ['OBJECT'] },
 )
-if (completed) console.log(completed.data.byteLength >= data.byteLength, completed.checksumRemoved) // true false — OBJECT replaced, FILTER kept, PIERSIDE added
+// OBJECT replaced, FILTER kept, PIERSIDE added; body shares the memory of data.
+if (completed) await writeFrameExclusively('M42.fit', [completed.header, completed.body])
 ```
 
 ### FITS Instrument Provenance
@@ -15318,7 +15320,7 @@ console.log(image.header) // { SIMPLE: true, BITPIX: 16, NAXIS: 3, NAXIS1: 8, NA
 
 ### XISF Header Completion
 
-`completeXisfHeader` does for a monolithic XISF file what [FITS Header Completion](#fits-header-completion) does for FITS: it adds `FITSKeyword` elements to the first image of the XML header, with the same keep, replace, and structural rules, and leaves the rest of the XML as written. When the longer header no longer fits before the first data block, every attachment moves by the same amount, a multiple of the alignment the file used, and every location is rewritten; the data blocks are unchanged. A file it does not handle (no signature, distributed data, an unparsable header) returns `undefined`.
+`completeXisfHeader` does for a monolithic XISF file what [FITS Header Completion](#fits-header-completion) does for FITS: it adds `FITSKeyword` elements to the first image of the XML header, with the same keep, replace, and structural rules, and leaves the rest of the XML as written. When the longer header no longer fits before the first data block, every attachment moves by the same amount, a multiple of the alignment the file used, and every location is rewritten; the data blocks are unchanged and come back as a view of the input, after the new header. A file it does not handle (no signature, distributed data, an unparsable header) returns `undefined`.
 
 ```ts
 import { completeXisfHeader } from 'nebulosa/src/io/formats/xisf/completion'

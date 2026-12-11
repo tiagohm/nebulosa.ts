@@ -5,6 +5,11 @@ import { readXisf, writeXisf, XISF_SIGNATURE, XisfImageReader } from '../../../.
 import { bufferSink, bufferSource } from '../../../../src/io/io'
 import { downloadPerTag } from '../../../download'
 
+// The complete file of a completion: its header followed by its body.
+function joined({ header, body }: { readonly header: Buffer; readonly body: Buffer }) {
+	return Buffer.concat([header, body])
+}
+
 await downloadPerTag('xisf')
 
 // Assembles a monolithic XISF file from its XML header and data blocks placed at absolute positions.
@@ -50,7 +55,7 @@ describe('complete xisf header', () => {
 		const data = await writeSmallXisf()
 		const before = await readFirstImage(data)
 		const completed = completeXisfHeader(data, [OBJECT, FILTER, ['EXPTIME', 30.5], ['ROWORDER', 'TOP-DOWN'], ['FLIPPED', true]])!
-		const after = await readFirstImage(completed.data)
+		const after = await readFirstImage(joined(completed))
 
 		expect(after.image.header.OBJECT).toBe("Orion's M 42")
 		expect(after.image.header.FILTER).toBe('Ha')
@@ -59,7 +64,7 @@ describe('complete xisf header', () => {
 		expect(after.pixels).toEqual(before.pixels)
 		expect(after.image.location.offset).toBeGreaterThan(before.image.location.offset)
 		expect(after.image.location.size).toBe(before.image.location.size)
-		expect(completed.data.subarray(after.image.location.offset).equals(data.subarray(before.image.location.offset))).toBeTrue()
+		expect(joined(completed).subarray(after.image.location.offset).equals(data.subarray(before.image.location.offset))).toBeTrue()
 		// The new offset keeps the power-of-two alignment the original one had.
 		const alignment = before.image.location.offset & -before.image.location.offset
 		expect(after.image.location.offset % Math.min(alignment, 4096)).toBe(0)
@@ -73,14 +78,14 @@ describe('complete xisf header', () => {
 			['SITELONG', -45.25],
 			['ROTATANG', 90.25],
 		])!
-		const after = await readFirstImage(completed.data)
+		const after = await readFirstImage(joined(completed))
 
 		expect(before.image.location.offset).toBe(8192)
-		expect(completed.data.byteLength).toBe(data.byteLength)
+		expect(joined(completed).byteLength).toBe(data.byteLength)
 		expect(after.image.location.offset).toBe(8192)
 		expect(after.image.header.SITELONG).toBe(-45.25)
 		expect(after.pixels).toEqual(before.pixels)
-		expect(completed.data.subarray(8192).equals(data.subarray(8192))).toBeTrue()
+		expect(joined(completed).subarray(8192).equals(data.subarray(8192))).toBeTrue()
 	})
 
 	test('shifts aligned data by whole alignment blocks', async () => {
@@ -89,31 +94,35 @@ describe('complete xisf header', () => {
 		const cards: FitsHeaderCard[] = []
 		for (let i = 0; i < 100; i++) cards.push([`KEY${i}`, `value number ${i}`, 'a filler keyword'])
 		const completed = completeXisfHeader(data, cards)!
-		const after = await readFirstImage(completed.data)
+		const after = await readFirstImage(joined(completed))
 
 		expect(after.image.location.offset).toBe(16384)
-		expect(completed.data.byteLength).toBe(data.byteLength + 8192)
+		expect(joined(completed).byteLength).toBe(data.byteLength + 8192)
 		expect(after.image.header.KEY99).toBe('value number 99')
 		expect(after.image.header.OBJECT).toBe(before.image.header.OBJECT)
 		expect(after.pixels).toEqual(before.pixels)
-		expect(completed.data.subarray(16384).equals(data.subarray(8192))).toBeTrue()
+		expect(joined(completed).subarray(16384).equals(data.subarray(8192))).toBeTrue()
 		// The zero-filled gap between the header and the first block.
-		const headerEnd = 16 + completed.data.readUInt32LE(8)
-		expect(completed.data.subarray(headerEnd, 16384).every((byte) => byte === 0)).toBeTrue()
+		const headerEnd = 16 + joined(completed).readUInt32LE(8)
+		expect(
+			joined(completed)
+				.subarray(headerEnd, 16384)
+				.every((byte) => byte === 0),
+		).toBeTrue()
 	})
 
 	test('replaces a present keyword only when asked', async () => {
 		const data = await writeSmallXisf({ OBJECT: 'old', EXPTIME: 30 })
 
 		const kept = completeXisfHeader(data, [OBJECT, FILTER])!
-		expect((await readFirstImage(kept.data)).image.header.OBJECT).toBe('old')
-		expect((await readFirstImage(kept.data)).image.header.FILTER).toBe('Ha')
+		expect((await readFirstImage(joined(kept))).image.header.OBJECT).toBe('old')
+		expect((await readFirstImage(joined(kept))).image.header.FILTER).toBe('Ha')
 
 		const replaced = completeXisfHeader(data, [OBJECT], { replace: ['object'] })!
-		const { image } = await readFirstImage(replaced.data)
+		const { image } = await readFirstImage(joined(replaced))
 		expect(image.header.OBJECT).toBe("Orion's M 42")
 		expect(image.header.EXPTIME).toBe(30)
-		expect(keywordCount(replaced.data, 'OBJECT')).toBe(1)
+		expect(keywordCount(joined(replaced), 'OBJECT')).toBe(1)
 	})
 
 	test('never touches structural keywords', async () => {
@@ -121,8 +130,10 @@ describe('complete xisf header', () => {
 		const cards: FitsHeaderCard[] = [['SIMPLE', false], ['BITPIX', 8], ['NAXIS', 3], ['NAXIS1', 1], ['NAXIS2', 1], ['EXTEND', true], ['BZERO', 5], ['BSCALE', 2], ['END'], ['XTENSION', 'IMAGE']]
 		const completed = completeXisfHeader(data, cards, { replace: cards.map((card) => card[0]) })!
 
-		expect(completed.data.equals(data)).toBeTrue()
-		expect(completed.data).not.toBe(data)
+		expect(joined(completed).equals(data)).toBeTrue()
+		// Nothing changed: both parts are views of the input, nothing was copied.
+		expect(completed.header.buffer).toBe(data.buffer)
+		expect(completed.body.buffer).toBe(data.buffer)
 	})
 
 	test('opens an empty Image element and shifts every attachment', async () => {
@@ -134,8 +145,8 @@ describe('complete xisf header', () => {
 			[1056, Buffer.from([1, 2, 3])],
 		])
 		const completed = completeXisfHeader(data, [OBJECT])!
-		const first = await readFirstImage(completed.data)
-		const second = await readFirstImage(completed.data, 1)
+		const first = await readFirstImage(joined(completed))
+		const second = await readFirstImage(joined(completed), 1)
 
 		expect(first.image.header.OBJECT).toBe("Orion's M 42")
 		expect(first.image.location.offset % 16).toBe(0)
@@ -145,11 +156,11 @@ describe('complete xisf header', () => {
 
 		const shift = first.image.location.offset - 1024
 		expect(second.image.location.offset).toBe(1040 + shift)
-		const header = completed.data.toString('utf8', 16, 16 + completed.data.readUInt32LE(8))
+		const header = joined(completed).toString('utf8', 16, 16 + joined(completed).readUInt32LE(8))
 		expect(header).toContain(`location="attachment:${1056 + shift}:3"`)
 		expect(header).toContain('location="inline:base64">AAEC')
 		expect(header).toContain('<!-- <Image location="url(x)"/> -->')
-		expect(Array.from(completed.data.subarray(1056 + shift, 1059 + shift))).toEqual([1, 2, 3])
+		expect(Array.from(joined(completed).subarray(1056 + shift, 1059 + shift))).toEqual([1, 2, 3])
 	})
 
 	test('does not mutate the input', async () => {

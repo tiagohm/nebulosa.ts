@@ -6,14 +6,20 @@ import { escapeXml, isXisf, parseXisfHeader, XISF_MAX_HEADER_LENGTH } from './xi
 // Completion of the FITS keywords of an already encoded monolithic XISF file: adds (or replaces)
 // FITSKeyword elements of its first Image element in the raw bytes without decoding pixels. The XML
 // header is edited as text, so everything else in it is kept as written; when its length changes, the
-// attached data blocks are copied byte for byte to a shifted position that keeps their alignment, and
-// every attachment location of the header is rewritten. The input buffer is never mutated; a fresh
-// buffer is always allocated.
+// attached data blocks move to a shifted position that keeps their alignment, and every attachment
+// location of the header is rewritten. Only the preamble, the XML header, and the gap before the first
+// data block are built anew; the data blocks are returned as a view of the input, to be written after it,
+// so they are never copied. The input buffer is never mutated, but the result shares its memory, so it must
+// stay unchanged until the result was written.
 
-// A completed XISF file.
+// A completed XISF file: header followed by body, which concatenated (or written one after the other, see
+// writev) are the complete file.
 export interface XisfHeaderCompletion {
-	// The complete file: the rewritten XML header followed by the unchanged data blocks.
-	readonly data: Buffer
+	// The preamble, the rewritten XML header, and the zero-filled gap up to the first data block; a view of the
+	// input when nothing changed.
+	readonly header: Buffer
+	// The unchanged data blocks and whatever follows them: a view of the input, never a copy.
+	readonly body: Buffer
 }
 
 // Size in bytes of the monolithic XISF preamble: the signature, the XML header length, and a reserved field.
@@ -299,7 +305,8 @@ function blockAlignment(position: number) {
 // is used. When the XML header no longer fits before the first data block, every data block is shifted by
 // the same multiple of their largest power-of-two alignment (up to XISF_MAX_BLOCK_ALIGNMENT), the gap is
 // zero-filled, and every attachment location is rewritten; data block checksums stay valid, since the
-// blocks are unchanged. Returns a fresh copy when nothing changes, and undefined when `data` is not a
+// blocks are unchanged and returned as a view of the input (body). Returns views of the input when nothing
+// changes, and undefined when `data` is not a
 // monolithic XISF file, its header has a url() or path() location or cannot be parsed, an attachment
 // overlaps the header, or the root element has no Image child.
 export function completeXisfHeader(data: Buffer, cards: readonly Readonly<FitsHeaderCard>[], options: FitsHeaderCompletionOptions = {}): XisfHeaderCompletion | undefined {
@@ -352,7 +359,7 @@ export function completeXisfHeader(data: Buffer, cards: readonly Readonly<FitsHe
 		else for (let i = 0; i < present.length; i++) edits.push({ start: present[i].start, end: present[i].end, text: i === 0 ? element : '' })
 	}
 
-	if (edits.length === 0 && additions.length === 0) return { data: Buffer.from(data) }
+	if (edits.length === 0 && additions.length === 0) return { header: data.subarray(0, headerEnd), body: data.subarray(headerEnd) }
 
 	if (additions.length > 0) {
 		const { open, close, keywords } = image
@@ -385,13 +392,12 @@ export function completeXisfHeader(data: Buffer, cards: readonly Readonly<FitsHe
 
 		if (required <= shift) {
 			const start = firstBlock + shift
-			const output = Buffer.allocUnsafe(start + data.byteLength - firstBlock)
+			const output = Buffer.allocUnsafe(start)
 			data.copy(output, 0, 0, XISF_PREAMBLE_SIZE)
 			output.writeUInt32LE(header.byteLength, 8)
 			header.copy(output, XISF_PREAMBLE_SIZE)
 			output.fill(0, XISF_PREAMBLE_SIZE + header.byteLength, start)
-			data.copy(output, start, firstBlock)
-			return { data: output }
+			return { header: output, body: data.subarray(firstBlock) }
 		}
 
 		shift = Math.ceil(required / alignment) * alignment

@@ -874,6 +874,20 @@ describe('caller destinations', () => {
 		expect(await Array.fromAsync(new Bun.Glob('*').scan(directory))).toEqual(['frame.fit'])
 	})
 
+	test('writes a frame given in parts, in order, without joining them', async () => {
+		const directory = await mkdtemp(join(capturesDir, 'parts-'))
+		// A folder of the template that does not exist yet is created.
+		const path = join(directory, 'M 42', 'frame.fit')
+		const body = Buffer.alloc(1 << 20, 7)
+
+		await writeFrameExclusively(path, [Buffer.from('header'), Buffer.alloc(0), body.subarray(16)])
+		const written = Buffer.from(await Bun.file(path).arrayBuffer())
+		expect(written.byteLength).toBe(6 + body.byteLength - 16)
+		expect(written.subarray(0, 6).toString()).toBe('header')
+		expect(written.subarray(6).every((byte) => byte === 7)).toBeTrue()
+		expect(await Array.fromAsync(new Bun.Glob('*').scan(dirname(path)))).toEqual(['frame.fit'])
+	})
+
 	test('gives an automatic name already taken the first free suffix', async () => {
 		const camera = await connected()
 		const directory = await mkdtemp(join(capturesDir, 'automatic-'))
@@ -2278,17 +2292,18 @@ describe('frame writers', () => {
 	test('falls back to the exclusive writer without a writer', async () => {
 		const camera = await connected()
 		const own = createCapturer({ write: undefined })
-		const write = spyOn(Bun, 'write')
 
 		try {
 			const result = await own.start(coordinator, camera, request({ autoSave: true })).result
 			expect(result.ok).toBeTrue()
-			// The bytes go to a temporary that is then linked to the frame name.
-			expect(write).toHaveBeenCalledTimes(1)
-			expect(write.mock.calls[0][0]).toEndWith('.tmp')
-			if (result.ok) expect(await Bun.file(result.value.frames[0].path).exists()).toBeTrue()
+
+			if (result.ok) {
+				// The bytes went to a temporary linked to the frame name, which was then removed.
+				const { path } = result.value.frames[0]
+				expect(await Bun.file(path).exists()).toBeTrue()
+				expect((await Array.fromAsync(new Bun.Glob('*').scan(dirname(path)))).filter((name) => name.endsWith('.tmp'))).toEqual([])
+			}
 		} finally {
-			write.mockRestore()
 			own.dispose()
 		}
 	})

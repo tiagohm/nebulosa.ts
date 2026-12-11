@@ -4,6 +4,11 @@ import { FITS_BLOCK_SIZE, FITS_HEADER_CARD_SIZE, type FitsHeaderCard, FitsImageR
 import { bufferSink, bufferSource } from '../../../../src/io/io'
 import { downloadPerTag } from '../../../download'
 
+// The complete file of a completion: its header followed by its body.
+function joined({ header, body }: { readonly header: Buffer; readonly body: Buffer }) {
+	return Buffer.concat([header, body])
+}
+
 await downloadPerTag('fits')
 
 // Builds an 8-bit primary image of `width` x `height` with `extra` cards and a deterministic pixel
@@ -67,12 +72,17 @@ describe('complete fits header', () => {
 		const { data } = makeFits(fillers(2))
 		const completed = completeFitsHeader(data, [OBJECT, FILTER])!
 
-		expect(completed.data.byteLength).toBe(data.byteLength)
+		// Only the header is new; the data is a view of the input, never copied.
+		expect(completed.header.byteLength).toBe(FITS_BLOCK_SIZE)
+		expect(completed.header.buffer).not.toBe(data.buffer)
+		expect(completed.body.buffer).toBe(data.buffer)
+		expect(completed.body.byteOffset).toBe(data.byteOffset + FITS_BLOCK_SIZE)
+		expect(joined(completed).byteLength).toBe(data.byteLength)
 		expect(completed.checksumRemoved).toBeFalse()
-		expect(completed.data.subarray(FITS_BLOCK_SIZE).equals(data.subarray(FITS_BLOCK_SIZE))).toBeTrue()
+		expect(joined(completed).subarray(FITS_BLOCK_SIZE).equals(data.subarray(FITS_BLOCK_SIZE))).toBeTrue()
 
 		const before = await readPrimary(data)
-		const after = await readPrimary(completed.data)
+		const after = await readPrimary(joined(completed))
 		expect(after.hdu.header.OBJECT).toBe('M 42')
 		expect(after.hdu.header.FILTER).toBe('Ha')
 		expect(after.hdu.data.offset).toBe(FITS_BLOCK_SIZE)
@@ -84,12 +94,16 @@ describe('complete fits header', () => {
 		const completed = completeFitsHeader(data, [OBJECT, FILTER])!
 
 		expect(headerSize).toBe(FITS_BLOCK_SIZE)
-		expect(completed.data.byteLength).toBe(data.byteLength + FITS_BLOCK_SIZE)
+		expect(joined(completed).byteLength).toBe(data.byteLength + FITS_BLOCK_SIZE)
 		// Data and the following extension are shifted unchanged.
-		expect(completed.data.subarray(2 * FITS_BLOCK_SIZE).equals(data.subarray(FITS_BLOCK_SIZE))).toBeTrue()
+		expect(
+			joined(completed)
+				.subarray(2 * FITS_BLOCK_SIZE)
+				.equals(data.subarray(FITS_BLOCK_SIZE)),
+		).toBeTrue()
 
 		const before = await readPrimary(data)
-		const after = await readPrimary(completed.data)
+		const after = await readPrimary(joined(completed))
 		expect(after.hdu.header.OBJECT).toBe('M 42')
 		expect(after.hdu.header.FILTER).toBe('Ha')
 		expect(after.hdu.header.FILL0).toBe(0)
@@ -107,10 +121,14 @@ describe('complete fits header', () => {
 		const completed = completeFitsHeader(data, cards)!
 
 		// 5 cards + 80 cards + END = 86 cards, 3 blocks.
-		expect(completed.data.byteLength).toBe(data.byteLength + 2 * FITS_BLOCK_SIZE)
-		expect(completed.data.subarray(3 * FITS_BLOCK_SIZE).equals(data.subarray(FITS_BLOCK_SIZE))).toBeTrue()
+		expect(joined(completed).byteLength).toBe(data.byteLength + 2 * FITS_BLOCK_SIZE)
+		expect(
+			joined(completed)
+				.subarray(3 * FITS_BLOCK_SIZE)
+				.equals(data.subarray(FITS_BLOCK_SIZE)),
+		).toBeTrue()
 
-		const after = await readPrimary(completed.data)
+		const after = await readPrimary(joined(completed))
 		expect(after.hdu.header.KEY0).toBe(0)
 		expect(after.hdu.header.KEY79).toBe(39.5)
 		expect(after.pixels).toEqual((await readPrimary(data)).pixels)
@@ -123,10 +141,10 @@ describe('complete fits header', () => {
 		])
 
 		const kept = completeFitsHeader(data, [OBJECT, FILTER])!
-		expect((await readPrimary(kept.data)).hdu.header.OBJECT).toBe('old')
+		expect((await readPrimary(joined(kept))).hdu.header.OBJECT).toBe('old')
 
 		const replaced = completeFitsHeader(data, [OBJECT, FILTER], { replace: ['object'] })!
-		const { header } = (await readPrimary(replaced.data)).hdu
+		const { header } = (await readPrimary(joined(replaced))).hdu
 		expect(header.OBJECT).toBe('M 42')
 		expect(header.FILTER).toBe('Ha')
 		expect(Object.keys(header)).toEqual(['SIMPLE', 'BITPIX', 'NAXIS', 'NAXIS1', 'NAXIS2', 'OBJECT', 'EXPTIME', 'FILTER'])
@@ -141,13 +159,13 @@ describe('complete fits header', () => {
 		expect((await readPrimary(data)).hdu.header.OBJECT).toBe(long)
 
 		const replaced = completeFitsHeader(data, [OBJECT], { replace: ['OBJECT'] })!
-		const { header } = (await readPrimary(replaced.data)).hdu
+		const { header } = (await readPrimary(joined(replaced))).hdu
 		expect(header.OBJECT).toBe('M 42')
 		expect(header.CONTINUE).toBeUndefined()
 		expect(header.EXPTIME).toBe(30)
 
 		const added = completeFitsHeader(data, [['OBSERVER', long]])!
-		expect((await readPrimary(added.data)).hdu.header.OBSERVER).toBe(long)
+		expect((await readPrimary(joined(added))).hdu.header.OBSERVER).toBe(long)
 	})
 
 	test('never touches structural keywords', () => {
@@ -155,8 +173,10 @@ describe('complete fits header', () => {
 		const cards: FitsHeaderCard[] = [['SIMPLE', false], ['BITPIX', 16], ['NAXIS', 3], ['NAXIS1', 1], ['NAXIS3', 3], ['EXTEND', true], ['BZERO', 5], ['BSCALE', 2], ['BLANK', 0], ['PCOUNT', 1], ['GCOUNT', 2], ['XTENSION', 'IMAGE'], ['END'], ['CHECKSUM', 'x'], ['DATASUM', '0']]
 		const completed = completeFitsHeader(data, cards, { replace: cards.map((card) => card[0]) })!
 
-		expect(completed.data.equals(data)).toBeTrue()
-		expect(completed.data).not.toBe(data)
+		expect(joined(completed).equals(data)).toBeTrue()
+		// Nothing changed: both parts are views of the input, nothing was copied.
+		expect(completed.header.buffer).toBe(data.buffer)
+		expect(completed.body.buffer).toBe(data.buffer)
 	})
 
 	test('removes CHECKSUM and keeps DATASUM when the header changes', async () => {
@@ -167,14 +187,14 @@ describe('complete fits header', () => {
 		const completed = completeFitsHeader(data, [OBJECT])!
 
 		expect(completed.checksumRemoved).toBeTrue()
-		const { header } = (await readPrimary(completed.data)).hdu
+		const { header } = (await readPrimary(joined(completed))).hdu
 		expect(header.CHECKSUM).toBeUndefined()
 		expect(header.DATASUM).toBe('1234')
 		expect(header.OBJECT).toBe('M 42')
 
 		const unchanged = completeFitsHeader(data, [])!
 		expect(unchanged.checksumRemoved).toBeFalse()
-		expect(unchanged.data.equals(data)).toBeTrue()
+		expect(joined(unchanged).equals(data)).toBeTrue()
 	})
 
 	test('does not mutate the input', () => {
@@ -231,7 +251,7 @@ describe('complete fits header', () => {
 		]
 		const completed = completeFitsHeader(data, cards, { replace: ['OBJECT'] })!
 		const before = await readPrimary(data)
-		const after = await readPrimary(completed.data)
+		const after = await readPrimary(joined(completed))
 
 		expect(after.pixels).toEqual(before.pixels)
 		expect(after.hdu.header.OBJECT).toBe('NGC 3372')
@@ -241,6 +261,6 @@ describe('complete fits header', () => {
 		expect(after.hdu.header.EQUINOX).toBe(2000)
 		expect(after.hdu.header.SITELONG).toBe(-45.25)
 		expect(after.hdu.header.ROTATANG).toBe(90.25)
-		expect(completed.data.subarray(after.hdu.data.offset).equals(data.subarray(before.hdu.data.offset))).toBeTrue()
+		expect(joined(completed).subarray(after.hdu.data.offset).equals(data.subarray(before.hdu.data.offset))).toBeTrue()
 	})
 })

@@ -1,9 +1,10 @@
 import { computeRemainingBytes, FITS_BLOCK_SIZE, FITS_HEADER_CARD_SIZE, type FitsHeaderCard, type FitsHeaderKey, FitsKeywordReader, FitsKeywordWriter, isFits } from './fits'
 
 // Completion of the primary header of an already encoded FITS file: adds (or replaces) header cards in
-// the raw bytes without decoding pixels, for keywords the producer of the file could not write. The data
-// segment and every following HDU are copied byte for byte, shifted by whole 2880-byte blocks when the
-// header grows or shrinks. The input buffer is never mutated; a fresh buffer is always allocated.
+// the raw bytes without decoding pixels, for keywords the producer of the file could not write. Only the
+// header is built anew; the data segment and every following HDU are returned as a view of the input, to be
+// written after it, so a frame of hundreds of megabytes is never copied. The input buffer is never mutated,
+// but the result shares its memory, so it must stay unchanged until the result was written.
 
 // Options of completeFitsHeader and completeXisfHeader.
 export interface FitsHeaderCompletionOptions {
@@ -12,10 +13,13 @@ export interface FitsHeaderCompletionOptions {
 	readonly replace?: readonly FitsHeaderKey[]
 }
 
-// A completed FITS file.
+// A completed FITS file: header followed by body, which concatenated (or written one after the other, see
+// writev) are the complete file.
 export interface FitsHeaderCompletion {
-	// The complete file: the rewritten primary header followed by the unchanged data and extensions.
-	readonly data: Buffer
+	// The rewritten primary header, padded to whole 2880-byte blocks; a view of the input when nothing changed.
+	readonly header: Buffer
+	// The unchanged data segment and every following HDU: a view of the input, never a copy.
+	readonly body: Buffer
 	// Whether a CHECKSUM card was removed because the header it covered changed. DATASUM is kept,
 	// because the data it covers is unchanged.
 	readonly checksumRemoved: boolean
@@ -75,8 +79,8 @@ function encodeFitsCard(writer: FitsKeywordWriter, card: Readonly<FitsHeaderCard
 // card of a repeated keyword in `cards` is used. Cards are formatted by FitsKeywordWriter, including long
 // strings and default comments. When the header changes, a CHECKSUM card is removed; DATASUM is kept.
 // The header keeps its size when the cards fit in the padding of its last block, and otherwise grows by
-// whole blocks, shifting the following bytes unchanged. Returns a fresh copy when nothing changes, and
-// undefined when `data` is not a plain FITS file: its primary HDU is tile-compressed (ZIMAGE = T) or holds
+// whole blocks, the following bytes kept unchanged as a view of the input (body). Returns views of the
+// input when nothing changes, and undefined when `data` is not a plain FITS file: its primary HDU is tile-compressed (ZIMAGE = T) or holds
 // no image (NAXIS = 0, as before a tile-compressed extension), whose header readers take from the
 // extension instead, or no END card lies within FITS_MAX_COMPLETION_HEADER_SIZE and the file.
 export function completeFitsHeader(data: Buffer, cards: readonly Readonly<FitsHeaderCard>[], options: FitsHeaderCompletionOptions = {}): FitsHeaderCompletion | undefined {
@@ -135,7 +139,8 @@ export function completeFitsHeader(data: Buffer, cards: readonly Readonly<FitsHe
 		else additions.push(encoded)
 	}
 
-	if (replacements.size === 0 && additions.length === 0) return { data: Buffer.from(data), checksumRemoved: false }
+	const body = data.subarray(headerSize)
+	if (replacements.size === 0 && additions.length === 0) return { header: data.subarray(0, headerSize), body, checksumRemoved: false }
 
 	let cardsSize = FITS_HEADER_CARD_SIZE
 
@@ -147,7 +152,7 @@ export function completeFitsHeader(data: Buffer, cards: readonly Readonly<FitsHe
 	for (const encoded of additions) cardsSize += encoded.byteLength
 
 	const newHeaderSize = cardsSize + computeRemainingBytes(cardsSize)
-	const output = Buffer.allocUnsafe(newHeaderSize + data.byteLength - headerSize)
+	const output = Buffer.allocUnsafe(newHeaderSize)
 	const written = new Set<FitsHeaderKey>()
 	let checksumRemoved = false
 	let offset = 0
@@ -167,7 +172,6 @@ export function completeFitsHeader(data: Buffer, cards: readonly Readonly<FitsHe
 
 	offset += data.copy(output, offset, endOffset, endOffset + FITS_HEADER_CARD_SIZE)
 	output.fill(FITS_HEADER_PADDING, offset, newHeaderSize)
-	data.copy(output, newHeaderSize, headerSize)
 
-	return { data: output, checksumRemoved }
+	return { header: output, body, checksumRemoved }
 }

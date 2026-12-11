@@ -1,6 +1,6 @@
 import { constants } from 'fs'
-import { copyFile, link, mkdir, rm } from 'fs/promises'
-import { isAbsolute, join } from 'path'
+import { copyFile, type FileHandle, link, mkdir, open, rm } from 'fs/promises'
+import { dirname, isAbsolute, join } from 'path'
 import { formatTemporal, temporalAdd, temporalSubtract } from '../../astronomy/time/temporal'
 import { errorMessage } from '../../core/util'
 import type { Camera } from '../../devices/indi/device'
@@ -1402,16 +1402,26 @@ export function autoSubFolderName(time: number, mode: CameraAutoSubFolderMode, t
 	return formatTemporal(mode === 'midnight' ? local : temporalSubtract(local, 12, 'h'), 'YYYY-MM-DD')
 }
 
-// Writes a frame to `path` only if no file exists there, and only once it is complete. The bytes go to a
+// Writes a frame to `path` only if no file exists there, and only once it is complete, creating its folders. The bytes go to a
 // temporary file next to it first, which is then hard-linked to the final name, an operation that fails
 // instead of replacing an existing file; a filesystem without hard links, such as exFAT, gets an exclusive
 // copy instead. The temporary file is always removed, so a failure leaves neither it nor a partial frame
-// behind. Rejects when the file exists or cannot be written.
-export async function writeFrameExclusively(path: string, data: Buffer) {
+// behind. data may be the frame in parts, written one after the other without joining them, such as a
+// completed header and a view of the pixels that follow it (completeFitsHeader). Rejects when the file exists
+// or cannot be written.
+export async function writeFrameExclusively(path: string, data: Uint8Array | readonly Uint8Array[]) {
 	const temporary = `${path}.${Bun.randomUUIDv7()}.tmp`
 
 	try {
-		await Bun.write(temporary, data)
+		// The folders of the frame are created as needed, as a template may place it in new ones.
+		await mkdir(dirname(path), { recursive: true })
+		const file = await open(temporary, 'wx')
+
+		try {
+			await writeAll(file, data instanceof Uint8Array ? [data] : data)
+		} finally {
+			await file.close()
+		}
 
 		try {
 			await link(temporary, path)
@@ -1429,6 +1439,30 @@ export async function writeFrameExclusively(path: string, data: Buffer) {
 		}
 	} finally {
 		await rm(temporary, { force: true })
+	}
+}
+
+// Writes every part to a file in order with vectored writes, which never join them into one buffer, writing
+// again what a short write left. Rejects when the file cannot be written.
+async function writeAll(file: FileHandle, parts: readonly Uint8Array[]) {
+	let pending = parts.filter((part) => part.byteLength > 0)
+
+	while (pending.length > 0) {
+		const { bytesWritten } = await file.writev(pending)
+		if (bytesWritten <= 0) throw new Error('the frame could not be written')
+		let left = bytesWritten
+
+		while (left > 0) {
+			const [first] = pending
+
+			if (first.byteLength <= left) {
+				left -= first.byteLength
+				pending = pending.slice(1)
+			} else {
+				pending = [first.subarray(left), ...pending.slice(1)]
+				left = 0
+			}
+		}
 	}
 }
 
