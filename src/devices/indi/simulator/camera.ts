@@ -62,6 +62,8 @@ export class CameraSimulator extends DeviceSimulator {
 	readonly #sky: CameraSky
 	readonly #noise: CameraNoise
 	readonly #flat: CameraFlatField
+	// Exposures rendered so far, which give each frame a temporal noise of its own.
+	#exposures = 0
 	readonly #components: readonly SimulatorComponent[]
 	readonly #links: CameraLinks
 	// Clock of the camera, milliseconds.
@@ -347,7 +349,9 @@ export class CameraSimulator extends DeviceSimulator {
 			maxFocusPosition: accessories.maxFocuserPosition,
 			fluxScale: (1 + readout.gain / 100) * exposureScale,
 			snrScale: Math.sqrt(Math.max(exposureScale, 0.01)),
-			noise: this.#noise.configFor({ frameType: readout.frameType, exposureTime: duration, temperature, gain: readout.gain, offset: readout.offset, seed: scene.seed }),
+			// The sensor is the same for every frame (the scene seed fixes its defects and patterns); its read and shot noise
+			// are drawn anew for each exposure, as two frames of a real camera differ.
+			noise: this.#noise.configFor({ frameType: readout.frameType, exposureTime: duration, temperature, gain: readout.gain, offset: readout.offset, seed: scene.seed, temporalSeed: (scene.seed ^ Math.imul(++this.#exposures, 0x9e3779b1)) >>> 0 }),
 			// A lit flat panel scales the flat by its brightness; without one, the flat is as configured.
 			flat: readout.frameType === 'FLAT' ? { config: this.#flat.snapshot(), seed: scene.seed, signalScale: (duration / Math.max(reference, config.shutter.minExposure)) * (this.#links.panelIllumination() ?? 1) } : undefined,
 		}

@@ -11,7 +11,10 @@ import { type PlotStarOptions, plotStar, type StarPsfModifiers } from '../stars/
 // sensor terms (read/dark/bias noise, amp glow), and structured artifacts (fixed-pattern, banding,
 // hot/warm/dead pixels) — at a configurable realism level, before optional quantization and clamping.
 // Signal is modeled in electrons internally and emitted into the normalized [0, 1] raw buffer; the
-// generation is fully seeded/deterministic. Angles are radians, times seconds, rates electrons/pixel/second.
+// generation is fully seeded/deterministic. The seed fixes the sensor (its defects, fixed-pattern and dark
+// non-uniformity, and structured row and column terms); an optional temporal seed draws the read and shot noise
+// of one exposure apart from it, so successive frames of the same sensor differ only by that noise. Angles are
+// radians, times seconds, rates electrons/pixel/second.
 
 // Realism/performance tier of the noise model.
 export type AstronomicalImageNoiseQuality = 'fast' | 'balanced' | 'high-realism'
@@ -27,6 +30,13 @@ export type AmpGlowPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom
 export interface AstronomicalImageNoiseConfig {
 	// PRNG seed for deterministic output.
 	seed?: number
+	// PRNG seed of the temporal noise of one exposure (read noise and the shot noise of the sky, the dark current, and
+	// the signal already in the buffer), drawn apart from the sensor of seed; absent draws everything from seed, as one
+	// realization.
+	temporalSeed?: number
+	// Whether the signal already in the buffer (a rendered flat field or stars, in normalized units) gets its shot noise,
+	// sampled in electrons; absent adds it unchanged.
+	signalShotNoise?: boolean
 	// Realism tier.
 	quality?: AstronomicalImageNoiseQuality
 	readonly exposure?: AstronomicalExposureConfig
@@ -189,6 +199,8 @@ interface ResolvedAstronomicalImageNoiseConfig {
 	readonly channels: 1 | 3
 	readonly expectedLength: number
 	readonly seed: number
+	readonly temporalSeed?: number
+	readonly signalShotNoise: boolean
 	readonly quality: AstronomicalImageNoiseQuality
 	readonly poissonThreshold: number
 	readonly exposureTime: number
@@ -298,8 +310,9 @@ interface SkySpatialFields {
 // Neutral (white) RGB multiplier.
 const DEFAULT_RGB: readonly [number, number, number] = [1, 1, 1]
 
-// Fully populated default configuration; user configs are merged over this.
-export const DEFAULT_ASTRONOMICAL_IMAGE_NOISE_CONFIG: Readonly<DeepRequired<AstronomicalImageNoiseConfig>> = {
+// Fully populated default configuration; user configs are merged over this. A frame has no temporal seed and adds no
+// shot noise to the signal in the buffer unless its config asks.
+export const DEFAULT_ASTRONOMICAL_IMAGE_NOISE_CONFIG: Readonly<DeepRequired<Omit<AstronomicalImageNoiseConfig, 'temporalSeed' | 'signalShotNoise'>>> = {
 	seed: 0x5f3759df,
 	quality: 'balanced',
 	exposure: {
@@ -408,6 +421,11 @@ export function generateNoiseImage(raw: ImageRawType, width: number, height: num
 
 	const random = mulberry32(seed)
 	const gaussianState: GaussianSamplerState = { spare: 0, hasSpare: false }
+	// The temporal noise of the exposure: the stream of the sensor itself without a temporal seed, so the output is one
+	// realization as it always was, else a stream of its own, so the sensor stays the same across exposures.
+	const temporal = resolved.temporalSeed === undefined ? random : mulberry32(resolved.temporalSeed)
+	const temporalGaussian: GaussianSamplerState = resolved.temporalSeed === undefined ? gaussianState : { spare: 0, hasSpare: false }
+	const { signalShotNoise, normalizedPerElectron } = resolved
 	const xCentered = createCenteredAxis(imageWidth)
 	const yCentered = createCenteredAxis(imageHeight)
 	const rowNoise = createNoiseAxis(imageHeight, resolved.rowNoiseStrength, random, gaussianState)
@@ -453,16 +471,17 @@ export function generateNoiseImage(raw: ImageRawType, width: number, height: num
 			const skyElectrons = Math.max(0, spatial.sharedSkyElectrons)
 			const darkElectrons = Math.max(0, darkCurrentElectrons * dsnuGain)
 			const ampGlowElectrons = spatial.ampGlowElectrons
-			const sharedReadNoise = sampleGaussian(random, gaussianState) * sharedReadNoiseSigma
+			const sharedReadNoise = sampleGaussian(temporal, temporalGaussian) * sharedReadNoiseSigma
 
 			if (channels === 1) {
 				const channelSkyElectrons = Math.max(0, skyElectrons * resolved.skyPerChannelMultipliers[0] * resolved.skyColorBias[0] * resolved.skyFilterTransmission[0] + spatial.lightPollutionElectrons * resolved.lightPollutionTint[0] + spatial.moonElectrons * resolved.moonTint[0])
 				const ampGlowTintedElectrons = ampGlowElectrons * resolved.ampGlowTint[0]
-				const readNoiseElectrons = resolved.readNoise * resolved.channelReadNoise[0] * (sharedReadNoise + sampleGaussian(random, gaussianState) * independentReadNoiseSigma)
-				const signalElectrons = sampleSignalElectrons(channelSkyElectrons * resolved.channelGain[0], random, gaussianState, resolved.poissonThreshold) * fixedPatternGain
-				const darkSignalElectrons = sampleSignalElectrons(darkElectrons, random, gaussianState, resolved.poissonThreshold)
+				const readNoiseElectrons = resolved.readNoise * resolved.channelReadNoise[0] * (sharedReadNoise + sampleGaussian(temporal, temporalGaussian) * independentReadNoiseSigma)
+				const signalElectrons = sampleSignalElectrons(channelSkyElectrons * resolved.channelGain[0], temporal, temporalGaussian, resolved.poissonThreshold) * fixedPatternGain
+				const darkSignalElectrons = sampleSignalElectrons(darkElectrons, temporal, temporalGaussian, resolved.poissonThreshold)
 				const totalElectrons = (signalElectrons + darkSignalElectrons + ampGlowTintedElectrons + defect.extraSignalElectrons) * defect.signalScale + resolved.biasElectrons + resolved.blackLevelElectrons + resolved.channelBiasElectrons[0] + rowStructuredElectrons + columnStructuredElectrons + readNoiseElectrons
-				const next = raw[pixelIndex] * defect.signalScale + totalElectrons * resolved.normalizedPerElectron
+				const rendered = signalShotNoise ? renderedShotSignal(raw[pixelIndex], normalizedPerElectron, temporal, temporalGaussian, resolved.poissonThreshold) : raw[pixelIndex]
+				const next = rendered * defect.signalScale + totalElectrons * normalizedPerElectron
 				raw[pixelIndex] = next
 				if (next > maxValueBeforeOutput) maxValueBeforeOutput = next
 				if (next >= 1) saturatedPixels++
@@ -472,14 +491,15 @@ export function generateNoiseImage(raw: ImageRawType, width: number, height: num
 				let pixelSaturated = false
 
 				for (let channel = 0; channel < 3; channel++) {
-					const readNoiseElectrons = resolved.readNoise * resolved.channelReadNoise[channel] * (sharedReadNoise + sampleGaussian(random, gaussianState) * independentReadNoiseSigma)
+					const readNoiseElectrons = resolved.readNoise * resolved.channelReadNoise[channel] * (sharedReadNoise + sampleGaussian(temporal, temporalGaussian) * independentReadNoiseSigma)
 					const channelSkyElectrons = Math.max(0, skyElectrons * resolved.skyPerChannelMultipliers[channel] * resolved.skyColorBias[channel] * resolved.skyFilterTransmission[channel] + spatial.lightPollutionElectrons * resolved.lightPollutionTint[channel] + spatial.moonElectrons * resolved.moonTint[channel])
-					const signalElectrons = sampleSignalElectrons(channelSkyElectrons * resolved.channelGain[channel], random, gaussianState, resolved.poissonThreshold) * fixedPatternGain
-					const darkSignalElectrons = sampleSignalElectrons(darkElectrons, random, gaussianState, resolved.poissonThreshold)
+					const signalElectrons = sampleSignalElectrons(channelSkyElectrons * resolved.channelGain[channel], temporal, temporalGaussian, resolved.poissonThreshold) * fixedPatternGain
+					const darkSignalElectrons = sampleSignalElectrons(darkElectrons, temporal, temporalGaussian, resolved.poissonThreshold)
 					const ampGlowTintedElectrons = ampGlowElectrons * resolved.ampGlowTint[channel]
 					const totalElectrons =
 						(signalElectrons + darkSignalElectrons + ampGlowTintedElectrons + defect.extraSignalElectrons) * defect.signalScale + resolved.biasElectrons + resolved.blackLevelElectrons + resolved.channelBiasElectrons[channel] + rowStructuredElectrons + columnStructuredElectrons + readNoiseElectrons
-					const next = raw[baseIndex + channel] * defect.signalScale + totalElectrons * resolved.normalizedPerElectron
+					const rendered = signalShotNoise ? renderedShotSignal(raw[baseIndex + channel], normalizedPerElectron, temporal, temporalGaussian, resolved.poissonThreshold) : raw[baseIndex + channel]
+					const next = rendered * defect.signalScale + totalElectrons * normalizedPerElectron
 					raw[baseIndex + channel] = next
 					if (next > maxValueBeforeOutput) maxValueBeforeOutput = next
 					pixelSaturated ||= next >= 1
@@ -550,6 +570,7 @@ function resolveAstronomicalImageNoiseConfig(raw: ImageRawType, width: number, h
 	const saturationElectrons = Math.max(1, Math.min(fullWellCapacity, adcSaturationElectrons))
 	const normalizedPerElectron = 1 / saturationElectrons
 	const seed = normalizeSeed(config.seed ?? DEFAULT_ASTRONOMICAL_IMAGE_NOISE_CONFIG.seed)
+	const temporalSeed = config.temporalSeed === undefined ? undefined : normalizeSeed(config.temporalSeed)
 
 	return {
 		width,
@@ -557,6 +578,8 @@ function resolveAstronomicalImageNoiseConfig(raw: ImageRawType, width: number, h
 		channels,
 		expectedLength,
 		seed,
+		...(temporalSeed !== undefined && { temporalSeed }),
+		signalShotNoise: config.signalShotNoise === true,
 		quality,
 		poissonThreshold,
 		exposureTime,
@@ -882,6 +905,13 @@ const AMP_GLOW_SOURCE: Required<Record<AmpGlowPosition, readonly [number, number
 // Normalizes user triplets and rejects invalid channel scalars early.
 function resolveTriplet(name: string, value: readonly [number, number, number]) {
 	return [requireFinite(`${name}[0]`, value[0]), requireFinite(`${name}[1]`, value[1]), requireFinite(`${name}[2]`, value[2])] as const
+}
+
+// Returns a normalized signal already in the buffer with its shot noise: its electrons (value / normalizedPerElectron)
+// sampled as sampleSignalElectrons samples the sky, back in normalized units; a signal of zero or less is kept.
+function renderedShotSignal(value: number, normalizedPerElectron: number, random: Random, state: GaussianSamplerState, poissonThreshold: number) {
+	if (!(value > 0)) return value
+	return sampleSignalElectrons(value / normalizedPerElectron, random, state, poissonThreshold) * normalizedPerElectron
 }
 
 // Keeps seeds stable in 32-bit space for the project RNGs.

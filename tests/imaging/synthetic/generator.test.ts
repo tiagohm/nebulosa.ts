@@ -194,6 +194,43 @@ describe('generate astronomical image noise', () => {
 		expect(a).not.toEqual(b)
 	})
 
+	test('a temporal seed draws the noise of an exposure anew and keeps the sensor of the seed', () => {
+		const width = 32
+		const height = 32
+		const sensor = baseConfig({ artifacts: { columnNoiseStrength: 2, rowNoiseStrength: 1, fixedPatternNoiseStrength: 0.01, hotPixelRate: 0.05, hotPixelStrength: 500 }, sensor: { biasElectrons: 300 } })
+		const frame = (temporalSeed: number, readNoise: number) => {
+			const raw = new Float64Array(width * height)
+			generateNoiseImage(raw, width, height, 1, { ...sensor, temporalSeed, sensor: { ...sensor.sensor, readNoise } })
+			return raw
+		}
+
+		// Without read noise, sky, or dark current, only the sensor remains: the same whatever the temporal seed.
+		expect(frame(1, 0)).toEqual(frame(2, 0))
+		expect(frame(1, 3)).not.toEqual(frame(2, 3))
+		expect(frame(1, 3)).toEqual(frame(1, 3))
+	})
+
+	test('the signal already in the buffer gets the shot noise of its electrons', () => {
+		// 65536 samples put the variance within about 0.6 % of its expectation.
+		const width = 256
+		const height = 256
+		const level = 0.4
+		const frame = (temporalSeed: number, signalShotNoise: boolean) => {
+			const raw = new Float64Array(width * height).fill(level)
+			const { stats } = generateNoiseImage(raw, width, height, 1, { ...baseConfig(), temporalSeed, signalShotNoise })
+			return { raw, perElectron: 1 / stats.saturationElectrons }
+		}
+
+		const a = frame(1, true)
+		const b = frame(2, true)
+		const difference = a.raw.map((value, i) => value - b.raw[i])
+		// The variance of one frame is its electrons (level / perElectron) times perElectron², half that of the difference.
+		const variance = standardDeviationOf(difference) ** 2 / 2
+		expect(variance / (level * a.perElectron)).toBeCloseTo(1, 1)
+		expect(meanOf(a.raw)).toBeCloseTo(level, 3)
+		expect(frame(1, false).raw).toEqual(frame(2, false).raw)
+	})
+
 	test('validates the buffer length against dimensions and layout', () => {
 		expect(() => generateNoiseImage(new Float64Array(3), 2, 2, 1, baseConfig())).toThrow()
 		expect(() => generateNoiseImage(new Float64Array(4), 2, 2, 3, { ...baseConfig() })).toThrow()

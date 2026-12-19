@@ -9,6 +9,14 @@ const NOISE = DEFAULT_CAMERA_SIMULATOR_CONFIG.noise
 const LIGHT: CameraNoiseFrame = { frameType: 'LIGHT', exposureTime: 30, temperature: -5, gain: 100, offset: 10, seed: 42 }
 
 describe('camera noise', () => {
+	test('passes the temporal seed of the exposure and gives only a flat the shot noise of its field', () => {
+		const noise = new CameraNoise(new TestBus(), NOISE, 0.001, 3600)
+		const published = noise.snapshot()
+		expect(cameraNoiseConfig(noise.config, published, { ...LIGHT, temporalSeed: 7 }, 0.001)).toMatchObject({ seed: 42, temporalSeed: 7, signalShotNoise: false })
+		expect(cameraNoiseConfig(noise.config, published, { ...LIGHT, frameType: 'FLAT' }, 0.001)).toMatchObject({ signalShotNoise: true })
+		expect(cameraNoiseConfig(noise.config, published, LIGHT, 0.001)).not.toHaveProperty('temporalSeed')
+	})
+
 	test('applies gain, offset, temperature and seed to a light frame', () => {
 		const noise = new CameraNoise(new TestBus(), NOISE, 0.001, 3600)
 		const config = noise.configFor(LIGHT)

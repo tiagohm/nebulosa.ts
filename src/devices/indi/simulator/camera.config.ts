@@ -200,8 +200,8 @@ export interface CameraFlatConfig {
 }
 
 // Noise model of the sensor and the sky background, as the image generator takes it. The seed is the
-// scene's; the sensor temperature is the cooler's reading.
-export type CameraNoiseConfig = Omit<DeepRequired<AstronomicalImageNoiseConfig>, 'seed'>
+// scene's and the temporal seed the exposure's; the sensor temperature is the cooler's reading.
+export type CameraNoiseConfig = Omit<DeepRequired<AstronomicalImageNoiseConfig>, 'seed' | 'temporalSeed' | 'signalShotNoise'>
 
 // Integration of the field's motion over an exposure.
 export interface CameraTrailConfig {

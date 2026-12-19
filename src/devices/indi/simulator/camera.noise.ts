@@ -124,8 +124,10 @@ export interface CameraNoiseFrame {
 	// Gain and offset, in the camera's own units.
 	readonly gain: number
 	readonly offset: number
-	// Seed of the frame's noise.
+	// Seed of the sensor: its defects and fixed patterns, the same for every frame.
 	readonly seed: number
+	// Seed of the temporal noise of this exposure, different for every frame; absent draws it from seed.
+	readonly temporalSeed?: number
 }
 
 // Builds the generator configuration of one frame from the published parameters and the fixed ones.
@@ -142,6 +144,9 @@ export function cameraNoiseConfig(fixed: CameraNoiseConfig, published: CameraNoi
 
 	return {
 		seed: frame.seed,
+		...(frame.temporalSeed !== undefined && { temporalSeed: frame.temporalSeed }),
+		// A flat's lit field gets the shot noise of its photons, as a real flat does.
+		signalShotNoise: flat,
 		quality: published.quality,
 		exposure: { ...published.exposure, exposureTime: frameType === 'BIAS' ? minExposure : frame.exposureTime, analogGain: published.exposure.analogGain * (1 + frame.gain / 100) },
 		sky: { ...fixed.sky, ...published.sky, enabled: light && features.sky, globalOffset: published.sky.globalOffset + (flat ? FLAT_SKY_OFFSET : 0) },
