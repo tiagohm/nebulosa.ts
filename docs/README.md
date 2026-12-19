@@ -8107,6 +8107,22 @@ convolution(image, blurConvolutionKernel(9))
 separableSmoothing(source, output, intermediate, image.metadata, separableSmoothingKernel([1, 4, 6, 4, 1]), { step: 2 })
 ```
 
+### Image Downsampling
+
+A preview, a thumbnail, or a coarse analysis needs a smaller copy of a frame. For linear data the right reduction is an area average: each output pixel is the mean of a square block of `f × f` input pixels, which keeps the mean signal, adds no structure such as the ringing of an interpolating resampler, and lowers uncorrelated noise by `f`. It is the software counterpart of on-chip binning, except that it averages instead of summing.
+
+`downsample` reduces a mono or RGB image by an integer factor, each channel on its own, and returns a new image whose size is the input's divided by the factor and rounded down: trailing rows and columns that do not fill a block are dropped rather than averaged over fewer pixels. Invalid samples (NaN, infinities) are left out of each mean. The WCS is rescaled to the coarser grid, so sky coordinates stay valid. A raw CFA mosaic loses its pattern: with an even factor each block holds whole Bayer cells and becomes a luminance-like mix of the filters, which suits a preview, while measurements on the photosites belong to [Image Analysis Planes](#image-analysis-planes).
+
+```ts
+import { downsample } from 'nebulosa/src/imaging/processing/geometry'
+
+// image: Image — a normalized 4000x3000 mono frame with a WCS.
+// Averages 16x16 blocks into a new 250x187 image; the input is unchanged.
+const thumbnail = downsample(image, 16)
+
+console.log(thumbnail.metadata.width, thumbnail.metadata.height) // 250 187
+```
+
 ### Image Intensity Inversion
 
 Inverting an image produces its negative, `1 - v` for a sample `v` in normalized units. Astronomers inspect negatives because faint nebulosity, tidal tails, and low-contrast structure are often easier to see as dark on a light background, and the convention of printed photographic atlases is a negative.

@@ -1,8 +1,9 @@
-import { reflectFitsWcs } from '../../astrometry/wcs/fits.wcs'
+import { reflectFitsWcs, scaleAndCropFitsWcs } from '../../astrometry/wcs/fits.wcs'
 import { channelIndex, grayscaleFromChannel, type Image, type ImageChannelOrGray, type ImageMetadata, makeImageRawTypedArray, shiftCfaPattern } from '../model/types'
 
 // Geometric and channel operations on dense normalized images. Flips and inversion mutate the input;
-// grayscale returns a fresh mono image. Flips keep CFA phase and FITS WCS aligned with moved pixels.
+// grayscale and downsample return fresh images. Flips keep CFA phase and FITS WCS aligned with moved
+// pixels, and downsample rescales the WCS to its coarser grid.
 
 // Absolute tolerance accepted for normalized custom grayscale weights.
 const GRAYSCALE_WEIGHT_SUM_TOLERANCE = 1e-6
@@ -162,5 +163,72 @@ export function grayscale(image: Image, channel?: ImageChannelOrGray): Image {
 		for (let i = 0, k = 0; i < pixelCount; i++) raw[i] = color[k++] * red + color[k++] * green + color[k++] * blue
 	}
 
+	return { header, metadata, raw }
+}
+
+// Reduces a dense mono or RGB image by an integer factor with an area (box) average and returns a fresh
+// image of the input's precision; the input is not modified. factor is the block side in input pixels,
+// an integer in [1, min(width, height)]. Output pixel (x, y) of each channel is the mean of the finite
+// samples of that channel in the input block [x·factor, x·factor + factor) × [y·factor, y·factor + factor),
+// origin at the top-left pixel; a block without finite samples is NaN. The output is
+// floor(width / factor) × floor(height / factor): trailing partial rows and columns are dropped, never
+// averaged over fewer pixels. Area averaging keeps the mean of linear data, invents no structure, and
+// lowers uncorrelated noise by factor. A factor of 1 returns a copy with the same metadata.
+// With a factor above 1 the result is never a raw CFA mosaic, so its CFA pattern is removed: an even
+// factor averages whole 2x2 cells into a luminance-like mix, an odd one mixes the filters unevenly.
+// NAXIS1, NAXIS2, IMAGEW, and IMAGEH follow the output size, and the primary WCS is rescaled to the
+// coarser grid (or removed when unsupported, see scaleAndCropFitsWcs); other keywords are kept.
+export function downsample(image: Image, factor: number): Image {
+	validateGeometryImage(image)
+	const { width, height, channels, stride } = image.metadata
+	// A fractional factor would misalign blocks and one beyond the image would give an empty raster.
+	if (!Number.isInteger(factor) || !(factor >= 1 && factor <= width && factor <= height)) throw new RangeError(`downsample factor must be an integer in [1, min(width, height)]: ${factor}`)
+
+	if (factor === 1) return { header: { ...image.header }, metadata: { ...image.metadata }, raw: image.raw.slice() }
+
+	const outWidth = Math.floor(width / factor)
+	const outHeight = Math.floor(height / factor)
+	const outStride = outWidth * channels
+	const source = image.raw
+	const raw = makeImageRawTypedArray(source, outHeight * outStride)
+	// Per-row accumulators of one output row, reused across rows; Float64 keeps large blocks exact enough.
+	const sums = new Float64Array(outStride)
+	const counts = new Uint32Array(outStride)
+
+	for (let oy = 0; oy < outHeight; oy++) {
+		sums.fill(0)
+		counts.fill(0)
+
+		for (let y = oy * factor, yEnd = y + factor; y < yEnd; y++) {
+			let i = y * stride
+
+			for (let o = 0; o < outStride; o += channels) {
+				for (let k = 0; k < factor; k++) {
+					for (let c = 0; c < channels; c++, i++) {
+						const value = source[i]
+
+						if (Number.isFinite(value)) {
+							sums[o + c] += value
+							counts[o + c]++
+						}
+					}
+				}
+			}
+		}
+
+		const row = oy * outStride
+		for (let j = 0; j < outStride; j++) raw[row + j] = counts[j] > 0 ? sums[j] / counts[j] : Number.NaN
+	}
+
+	const header = { ...image.header }
+	delete header.BAYERPAT
+	header.NAXIS1 = outWidth
+	header.NAXIS2 = outHeight
+	if (header.IMAGEW !== undefined) header.IMAGEW = outWidth
+	if (header.IMAGEH !== undefined) header.IMAGEH = outHeight
+	scaleAndCropFitsWcs(header, 1 / factor, 1 / factor, 0, 0)
+
+	const { pixelSizeInBytes } = image.metadata
+	const metadata: ImageMetadata = { ...image.metadata, width: outWidth, height: outHeight, bayer: undefined, stride: outStride, pixelCount: outWidth * outHeight, strideInBytes: outStride * pixelSizeInBytes }
 	return { header, metadata, raw }
 }

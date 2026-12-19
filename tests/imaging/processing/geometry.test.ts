@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { tanUnproject } from '../../../src/astrometry/wcs/fits.wcs'
 import { type CfaPattern, type Image, type ImageChannel, shiftCfaPattern } from '../../../src/imaging/model/types'
-import { grayscale, horizontalFlip, invert, verticalFlip } from '../../../src/imaging/processing/geometry'
+import { downsample, grayscale, horizontalFlip, invert, verticalFlip } from '../../../src/imaging/processing/geometry'
 import { expectImageValues, makeImage } from './util'
 
 // All supported repeating 2x2 CFA layouts.
@@ -175,4 +175,75 @@ test('geometry operations reject malformed dense layouts before mutation', () =>
 			expect(image.raw).toEqual(before)
 		}
 	}
+})
+
+test('downsample averages mono blocks and drops trailing partial rows and columns', () => {
+	// 5x3 mono: the 2x2 blocks are [1, 2, 6, 7] and [3, 4, 8, 9]; column 4 and row 2 are dropped.
+	const image = makeImage(5, 3, 1, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+	const before = new Float32Array(image.raw)
+	const output = downsample(image, 2)
+
+	expect(output.metadata).toMatchObject({ width: 2, height: 1, channels: 1, stride: 2, pixelCount: 2, strideInBytes: 8 })
+	expect(output.raw).toBeInstanceOf(Float32Array)
+	expectImageValues(output, [4, 6], 6)
+	expect(output.header.NAXIS1).toBe(2)
+	expect(output.header.NAXIS2).toBe(1)
+	expect(image.raw).toEqual(before)
+})
+
+test('downsample keeps the mean of a constant image and averages RGB channels apart', () => {
+	const constant = downsample(makeImage(6, 6, 1, new Float32Array(36).fill(0.37)), 3)
+	expectImageValues(constant, [0.37, 0.37, 0.37, 0.37], 6)
+
+	const rgb = makeImage(2, 2, 3, [0.1, 0.5, 0.9, 0.3, 0.5, 0.7, 0.1, 0.1, 0.1, 0.3, 0.1, 0.3])
+	const output = downsample(rgb, 2)
+	expect(output.metadata).toMatchObject({ width: 1, height: 1, channels: 3, stride: 3, pixelCount: 1 })
+	expectImageValues(output, [0.2, 0.3, 0.5], 6)
+})
+
+test('downsample skips non-finite samples and gives NaN for a block without finite samples', () => {
+	const image = makeImage(4, 2, 1, [Number.NaN, 2, Number.NaN, Number.POSITIVE_INFINITY, 4, Number.NaN, Number.NaN, Number.NaN])
+	const output = downsample(image, 2)
+
+	expect(output.raw[0]).toBeCloseTo(3, 6)
+	expect(output.raw[1]).toBeNaN()
+})
+
+test('downsample by one returns an independent copy that keeps the CFA pattern', () => {
+	const image = makeImage(2, 2, 1, [0.1, 0.2, 0.3, 0.4], { BAYERPAT: 'RGGB' })
+	const output = downsample(image, 1)
+
+	expect(output).not.toBe(image)
+	expect(output.raw).not.toBe(image.raw)
+	expect(output.raw).toEqual(image.raw)
+	expect(output.metadata).toEqual(image.metadata)
+	expect(output.header.BAYERPAT).toBe('RGGB')
+})
+
+test('downsample of a CFA mosaic by an even factor averages whole cells into a plain mono raster', () => {
+	// RGGB cells with R = 0.8, G = 0.4, B = 0.2: every 2x2 cell averages to 0.45.
+	const values = new Float32Array(16)
+	for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) values[y * 4 + x] = (y & 1) === 0 ? ((x & 1) === 0 ? 0.8 : 0.4) : (x & 1) === 0 ? 0.4 : 0.2
+	const image = makeImage(4, 4, 1, values, { BAYERPAT: 'RGGB' })
+	const output = downsample(image, 2)
+
+	expectImageValues(output, [0.45, 0.45, 0.45, 0.45], 6)
+	expect(output.metadata.bayer).toBeUndefined()
+	expect(output.header.BAYERPAT).toBeUndefined()
+	expect(image.header.BAYERPAT).toBe('RGGB')
+})
+
+test('downsample rescales the WCS so a sky position keeps its coordinates on the coarser grid', () => {
+	const header = { CTYPE1: 'RA---TAN', CTYPE2: 'DEC--TAN', CRPIX1: 3, CRPIX2: 2.5, CRVAL1: 10, CRVAL2: 20, CD1_1: -0.01, CD1_2: 0.001, CD2_1: 0.002, CD2_2: 0.01 }
+	const image = makeImage(6, 4, 1, new Float32Array(24), header)
+	const output = downsample(image, 2)
+	const x = 4.25
+	const y = 1.75
+	const before = tanUnproject(header, x, y)!
+	// FITS base-1 pixel centers: the block edge at x - 0.5 scales by 1 / factor.
+	const after = tanUnproject(output.header, (x - 0.5) / 2 + 0.5, (y - 0.5) / 2 + 0.5)!
+
+	expect(after[0]).toBeCloseTo(before[0], 12)
+	expect(after[1]).toBeCloseTo(before[1], 12)
+	expect(image.header.CRPIX1).toBe(3)
 })
