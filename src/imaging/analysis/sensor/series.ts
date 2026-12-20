@@ -2,7 +2,14 @@ import type { SensorCharacterization } from './characterization'
 import type { SensorOperatingPoint, SensorPlane } from './types'
 
 // Comparison of characterized operating points and conservative interpolation of the configured
-// camera setting where measured system gain reaches one DN per electron.
+// camera setting where measured system gain reaches one DN per electron. Camera gain settings are
+// either proportional to system gain or in decibels of it, so the bracket is interpolated along the
+// scale whose straight line best predicts the neighboring measured points; a bracket with no neighbor
+// cannot tell them apart and is never interpolated.
+
+// Axis along which measured system gain varies linearly with the configured setting: the system gain
+// itself for proportional settings, or its natural logarithm for settings in decibels.
+export type SensorGainScale = 'linear' | 'logarithmic'
 
 // Operating-point bracket and interpolated configured gain for unity system gain.
 export interface SensorOperatingPointEstimate {
@@ -12,6 +19,8 @@ export interface SensorOperatingPointEstimate {
 	readonly lower: SensorOperatingPoint
 	// Upper configured-gain endpoint; equals lower for an exact measured point.
 	readonly upper: SensorOperatingPoint
+	// Scale the interpolation followed; absent for an exact measured point.
+	readonly scale?: SensorGainScale
 }
 
 // Stable diagnostic codes for series compatibility and interpolation limitations.
@@ -31,7 +40,8 @@ export interface SensorSeriesDiagnostic {
 export interface SensorProfileSeries {
 	// Characterizations sorted by finite configured gain when possible.
 	readonly profiles: readonly SensorCharacterization[]
-	// Unity-gain interpolation only when compatible monotonic points bracket one DN per electron.
+	// Unity-gain interpolation only when compatible monotonic points bracket one DN per electron and a third
+	// point next to the bracket selects the gain scale.
 	readonly unityGain?: SensorOperatingPointEstimate
 	// Explicit compatibility and interpolation limitations.
 	readonly diagnostics: readonly SensorSeriesDiagnostic[]
@@ -96,12 +106,44 @@ function systemGain(profile: SensorCharacterization, plane: SensorPlane): number
 	return value !== undefined && Number.isFinite(value) && value > 0 ? value : undefined
 }
 
-// Reports a slope discontinuity adjacent to the proposed crossing interval.
-function crossesRegime(gains: readonly number[], systems: readonly number[], interval: number, maximumRatio: number): boolean {
-	const crossingSlope = Math.abs((systems[interval + 1] - systems[interval]) / (gains[interval + 1] - gains[interval]))
+// Maps a positive system gain, DN per electron, onto the axis of a gain scale.
+function scaledGain(system: number, scale: SensorGainScale): number {
+	return scale === 'linear' ? system : Math.log(system)
+}
+
+// Chooses the scale whose straight line through the bracket endpoints predicts the measured system gain
+// at the points next to the bracket with the smallest largest relative error; undefined when the bracket
+// has no neighbor, since two points fit both scales exactly.
+function bracketScale(gains: readonly number[], systems: readonly number[], interval: number): SensorGainScale | undefined {
+	let best: SensorGainScale | undefined
+	let bestError = Number.POSITIVE_INFINITY
+	for (const scale of ['linear', 'logarithmic'] as const) {
+		const lower = scaledGain(systems[interval], scale)
+		const slope = (scaledGain(systems[interval + 1], scale) - lower) / (gains[interval + 1] - gains[interval])
+		let error = 0
+		let neighbors = 0
+		for (const neighbor of [interval - 1, interval + 2]) {
+			if (neighbor < 0 || neighbor >= gains.length) continue
+			const value = lower + slope * (gains[neighbor] - gains[interval])
+			const predicted = scale === 'linear' ? value : Math.exp(value)
+			error = Math.max(error, Math.abs(predicted - systems[neighbor]) / systems[neighbor])
+			neighbors++
+		}
+		if (neighbors === 0) return undefined
+		if (error < bestError) {
+			bestError = error
+			best = scale
+		}
+	}
+	return best
+}
+
+// Reports a slope discontinuity adjacent to the proposed crossing interval, with values on one gain scale.
+function crossesRegime(gains: readonly number[], values: readonly number[], interval: number, maximumRatio: number): boolean {
+	const crossingSlope = Math.abs((values[interval + 1] - values[interval]) / (gains[interval + 1] - gains[interval]))
 	for (const neighbor of [interval - 1, interval + 1]) {
 		if (neighbor < 0 || neighbor >= gains.length - 1) continue
-		const neighborSlope = Math.abs((systems[neighbor + 1] - systems[neighbor]) / (gains[neighbor + 1] - gains[neighbor]))
+		const neighborSlope = Math.abs((values[neighbor + 1] - values[neighbor]) / (gains[neighbor + 1] - gains[neighbor]))
 		const smaller = Math.min(crossingSlope, neighborSlope)
 		const larger = Math.max(crossingSlope, neighborSlope)
 		if (smaller === 0 || larger / smaller > maximumRatio) return true
@@ -195,11 +237,17 @@ export function characterizeSensorSeries(profiles: readonly SensorCharacterizati
 		diagnostics.push({ severity: 'warning', code: 'unityGainNotBracketed', message: 'Measured points do not bracket one DN per electron; unity gain was not extrapolated.' })
 		return { profiles: ordered, diagnostics }
 	}
-	if (crossesRegime(configured, measured, interval, regimeSlopeRatio)) {
+	const scale = bracketScale(configured, measured, interval)
+	if (scale === undefined) {
+		diagnostics.push({ severity: 'warning', code: 'insufficientProfiles', message: 'A third gain point next to the unity bracket is required to tell a proportional gain setting from one in decibels; unity gain was not interpolated.' })
+		return { profiles: ordered, diagnostics }
+	}
+	const values = measured.map((system) => scaledGain(system, scale))
+	if (crossesRegime(configured, values, interval, regimeSlopeRatio)) {
 		diagnostics.push({ severity: 'warning', code: 'regimeChangeDetected', message: 'Adjacent gain-curve slopes indicate a regime change across the unity bracket.' })
 		return { profiles: ordered, diagnostics }
 	}
-	const fraction = (1 - measured[interval]) / (measured[interval + 1] - measured[interval])
+	const fraction = (scaledGain(1, scale) - values[interval]) / (values[interval + 1] - values[interval])
 	const configuredGain = configured[interval] + fraction * (configured[interval + 1] - configured[interval])
-	return { profiles: ordered, unityGain: { configuredGain, lower: ordered[interval].operatingPoint, upper: ordered[interval + 1].operatingPoint }, diagnostics }
+	return { profiles: ordered, unityGain: { configuredGain, lower: ordered[interval].operatingPoint, upper: ordered[interval + 1].operatingPoint, scale }, diagnostics }
 }

@@ -1,4 +1,5 @@
 import type { PhotonTransferPoint, SensorGain, SensorReadNoise } from './ptc'
+import { SENSOR_CLIPPED_FRACTION } from './types'
 
 // Saturation-capacity and dynamic-range analysis for a characterized sensor plane. Detection uses
 // measured PTC behavior versus stimulus and treats digital range only as a low-confidence output
@@ -53,10 +54,6 @@ export function computeSensorDynamicRange(saturation: SensorSaturation, readNois
 	return { practical: dynamicRangeValue(practicalRatio), emva: dynamicRangeValue(emvaRatio) }
 }
 
-// Isolated-defect clip fraction below which a level is still treated as unclipped. Matches the 1%
-// tooManySaturatedPixels warning; EMVA saturation is variance collapse, not the first ADC hit.
-const SATURATION_CLIPPED_FRACTION = 0.01
-
 // Adds electron capacity only when the conversion gain is finite and positive.
 function saturation(point: PhotonTransferPoint | undefined, signal: number, method: SensorSaturation['method'], confidence: number, gain?: SensorGain): SensorSaturation | undefined {
 	if (!Number.isFinite(signal) || signal <= 0) return undefined
@@ -64,9 +61,10 @@ function saturation(point: PhotonTransferPoint | undefined, signal: number, meth
 	return { signal, capacity, index: point?.level ?? -1, method, confidence }
 }
 
-// True when a measured clip fraction is large enough to treat the plane as digitally saturated.
+// True when a measured clip fraction is large enough to treat the plane as digitally saturated; EMVA saturation is
+// variance collapse, not the first ADC hit, so isolated defects at the clip do not count.
 function isArrayClipped(fraction: number | undefined): boolean {
-	return (fraction ?? 0) > SATURATION_CLIPPED_FRACTION
+	return (fraction ?? 0) > SENSOR_CLIPPED_FRACTION
 }
 
 // Detects output saturation from substantial digital clipping, PTC variance collapse, response plateau, or digital limit.

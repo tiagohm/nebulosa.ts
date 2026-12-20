@@ -1,12 +1,15 @@
 import type { Rect } from '../../../math/numerical/geometry'
-import { medianOf } from '../../../math/numerical/statistics'
+import { medianOf, STANDARD_DEVIATION_SCALE } from '../../../math/numerical/statistics'
 import { RobustReservoir } from '../robust'
 import { resolveSensorArea, resolveSensorPlaneGeometry, validateSensorSpatialStack } from './grid'
 import type { SensorFrameSet, SensorPlane, SensorSpatialBuffers } from './types'
 
 // Bounded-memory fixed-pattern defect classification for matched dark and flat stacks. Statistics
 // are reread in three passes; only a compact mask, O(width+height) profiles, and fixed robust samples
-// are retained. Caller buffers are overwritten with response and combined temporal variance.
+// are retained. Thresholds are Gaussian standard deviations estimated by the normalized MAD; temporal
+// variances are compared through their cube roots, which the Wilson–Hilferty transform makes nearly
+// Gaussian, so the right skew of sample variances from short stacks does not inflate noisy counts.
+// Caller buffers are overwritten with response and combined temporal variance.
 
 // Defect categories represented by the compact per-pixel bit mask.
 export type SensorDefectType = 'hot' | 'cold' | 'noisy' | 'unstable' | 'saturated' | 'row' | 'column'
@@ -48,7 +51,8 @@ export interface SensorDefectOptions {
 	readonly plane?: SensorPlane
 	// CFA phase offset of image coordinate (0,0), unbinned sensor pixels.
 	readonly cfaOffset?: readonly [number, number]
-	// Median absolute deviation multiplier; defaults to five.
+	// Threshold in Gaussian standard deviations estimated by the normalized median absolute deviation;
+	// defaults to five.
 	readonly rejectionSigma?: number
 	// Known upper digital clipping code in DN for saturated-pixel flags.
 	readonly digitalClip?: number
@@ -120,7 +124,8 @@ function isTemporallyUnstable(set: SensorFrameSet, sourceIndex: number, mean: nu
 	return nearCenter < expectedCenter - UNSTABLE_GAUSSIAN_SIGMA * Math.sqrt(centerVariance)
 }
 
-// Computes an exact robust center and MAD for a small row/column profile.
+// Computes an exact robust center and normalized MAD, a Gaussian standard-deviation estimate, for a small
+// row/column profile.
 function robustCenterScale(values: Float64Array): readonly [number, number] {
 	let count = 0
 	const scratch = new Float64Array(values.length)
@@ -129,7 +134,7 @@ function robustCenterScale(values: Float64Array): readonly [number, number] {
 	const selected = scratch.subarray(0, count)
 	const center = medianOf(selected.sort())
 	for (let i = 0; i < count; i++) scratch[i] = Math.abs(scratch[i] - center)
-	return [center, medianOf(selected.sort())]
+	return [center, medianOf(selected.sort()) * STANDARD_DEVIATION_SCALE]
 }
 
 // Detects structural rows and columns from defect density or robust response-profile deviations.
@@ -188,11 +193,12 @@ export function measureSensorDefects(dark: SensorFrameSet, flat: SensorFrameSet,
 			pixelStatistics(dark, sourceIndex, darkStatistics)
 			pixelStatistics(flat, sourceIndex, flatStatistics)
 			darkMeans.push(darkStatistics[0])
-			darkVariances.push(darkStatistics[1])
+			darkVariances.push(Math.cbrt(darkStatistics[1]))
 			responses.push(flatStatistics[0] - darkStatistics[0])
 		}
 	}
 	const darkCenter = darkMeans.median()
+	// Median cube root of the unbiased dark temporal variance, DN^(2/3).
 	const varianceCenter = darkVariances.median()
 	const responseCenter = responses.median()
 	if (!Number.isFinite(darkCenter) || !Number.isFinite(varianceCenter) || !Number.isFinite(responseCenter)) throw new RangeError('defect analysis has no finite stack statistics')
@@ -207,13 +213,14 @@ export function measureSensorDefects(dark: SensorFrameSet, flat: SensorFrameSet,
 			pixelStatistics(dark, sourceIndex, darkStatistics)
 			pixelStatistics(flat, sourceIndex, flatStatistics)
 			darkDeviations.push(Math.abs(darkStatistics[0] - darkCenter))
-			varianceDeviations.push(Math.abs(darkStatistics[1] - varianceCenter))
+			varianceDeviations.push(Math.abs(Math.cbrt(darkStatistics[1]) - varianceCenter))
 			responseDeviations.push(Math.abs(flatStatistics[0] - darkStatistics[0] - responseCenter))
 		}
 	}
-	const hotLimit = darkCenter + sigma * darkDeviations.median()
-	const noisyLimit = varianceCenter + sigma * varianceDeviations.median()
-	const coldLimit = responseCenter - sigma * responseDeviations.median()
+	const hotLimit = darkCenter + sigma * STANDARD_DEVIATION_SCALE * darkDeviations.median()
+	// Limit on the cube root of the unbiased temporal variance, DN^(2/3).
+	const noisyLimit = varianceCenter + sigma * STANDARD_DEVIATION_SCALE * varianceDeviations.median()
+	const coldLimit = responseCenter - sigma * STANDARD_DEVIATION_SCALE * responseDeviations.median()
 	const rowProfiles = new Float64Array(geometry.height)
 	const columnProfiles = new Float64Array(geometry.width)
 	const rowCounts = new Uint32Array(geometry.height)
@@ -237,7 +244,7 @@ export function measureSensorDefects(dark: SensorFrameSet, flat: SensorFrameSet,
 				activeMask[index] |= SENSOR_DEFECT_HOT
 				hot++
 			}
-			if (darkVariance > noisyLimit) {
+			if (Math.cbrt(darkVariance) > noisyLimit) {
 				activeMask[index] |= SENSOR_DEFECT_NOISY
 				noisy++
 				if (isTemporallyUnstable(dark, sourceIndex, darkMean, darkVariance)) {

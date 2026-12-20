@@ -68,8 +68,8 @@ test('does not mix photon and exposure axes when calibration metadata is incompl
 })
 
 test('excludes flat- and dark-clipped levels from the linearity fit', () => {
-	const flatClipped = { ...point(1, 120), clippedFraction: 0.01 }
-	const darkClipped = { ...point(2, 180), darkClippedFraction: 0.01 }
+	const flatClipped = { ...point(1, 120), clippedFraction: 0.02 }
+	const darkClipped = { ...point(2, 180), darkClippedFraction: 0.02 }
 	const points = [point(0, 100), flatClipped, darkClipped, point(3, 400)]
 	const flats = [flat(1), flat(2), flat(3), flat(4)]
 	const result = measureSensorLinearity(points, flats, { signal: 400, index: 3, method: 'response', confidence: 0.8 }, undefined, [0, 1])
@@ -77,4 +77,13 @@ test('excludes flat- and dark-clipped levels from the linearity fit', () => {
 	expect(result.linearity?.fit.pointCount).toBe(2)
 	expect(result.linearity?.slope).toBeCloseTo(100, 12)
 	expect(result.linearity?.error).toBeCloseTo(0, 12)
+})
+
+test('keeps levels whose clipped samples are isolated defects in the linearity fit', () => {
+	const points = [point(0, 100), { ...point(1, 200), clippedFraction: 0.001 }, { ...point(2, 300), darkClippedFraction: 0.001 }, point(3, 400)]
+	const flats = [flat(1), flat(2), flat(3), flat(4)]
+	const result = measureSensorLinearity(points, flats, { signal: 400, index: 3, method: 'response', confidence: 0.8 }, undefined, [0, 1])
+
+	expect(result.linearity?.fit.pointCount).toBe(4)
+	expect(result.linearity?.slope).toBeCloseTo(100, 12)
 })

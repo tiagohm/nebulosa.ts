@@ -34,13 +34,29 @@ function profile(configuredGain: number, systemGain: number, operatingPoint: Par
 	}
 }
 
-test('sorts compatible profiles and interpolates a bracketed unity gain', () => {
-	const result = characterizeSensorSeries([profile(100, 1.5), profile(0, 0.5)])
-	expect(result.profiles.map((item) => item.operatingPoint.gain)).toEqual([0, 100])
+test('sorts compatible profiles and interpolates a bracketed unity gain on a proportional scale', () => {
+	const result = characterizeSensorSeries([profile(100, 1.5), profile(0, 0.5), profile(200, 2.5)])
+	expect(result.profiles.map((item) => item.operatingPoint.gain)).toEqual([0, 100, 200])
 	expect(result.unityGain?.configuredGain).toBeCloseTo(50, 12)
 	expect(result.unityGain?.lower.gain).toBe(0)
 	expect(result.unityGain?.upper.gain).toBe(100)
+	expect(result.unityGain?.scale).toBe('linear')
 	expect(result.diagnostics).toHaveLength(0)
+})
+
+test('interpolates unity gain logarithmically for a gain setting in tenths of a decibel', () => {
+	// System gain 0.25 × 10^(g/200): unity at g = 200 log10(4) ≈ 120.4.
+	const decibels = (gain: number) => profile(gain, 0.25 * 10 ** (gain / 200))
+	const result = characterizeSensorSeries([decibels(0), decibels(100), decibels(200), decibels(300)])
+	expect(result.unityGain?.configuredGain).toBeCloseTo(200 * Math.log10(4), 10)
+	expect(result.unityGain?.scale).toBe('logarithmic')
+	expect(result.diagnostics).toHaveLength(0)
+})
+
+test('does not interpolate a unity bracket without a third point to choose the gain scale', () => {
+	const result = characterizeSensorSeries([profile(0, 0.25), profile(200, 2.5)])
+	expect(result.unityGain).toBeUndefined()
+	expect(result.diagnostics.some((diagnostic) => diagnostic.code === 'insufficientProfiles' && diagnostic.severity === 'warning')).toBeTrue()
 })
 
 test('does not extrapolate when measured points do not bracket unity', () => {
@@ -79,7 +95,7 @@ test('uses acquisition temperature spans when operating-point temperatures are a
 test('accepts matching temperatures recorded through different profile metadata', () => {
 	const acquisitionOnly = profile(0, 0.5, { temperature: undefined })
 	const operatingOnly = profile(100, 1.5)
-	const result = characterizeSensorSeries([acquisitionOnly, { ...operatingOnly, acquisition: { ...operatingOnly.acquisition, temperatures: undefined } }])
+	const result = characterizeSensorSeries([acquisitionOnly, { ...operatingOnly, acquisition: { ...operatingOnly.acquisition, temperatures: undefined } }, profile(200, 2.5)])
 	expect(result.unityGain?.configuredGain).toBeCloseTo(50, 12)
 	expect(result.diagnostics).toHaveLength(0)
 })

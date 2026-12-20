@@ -106,9 +106,10 @@ export interface SensorCharacterizationOptions {
 	readonly gainRange?: readonly [number, number]
 	// Fractional saturation range used for linearity fitting.
 	readonly linearityRange?: readonly [number, number]
-	// Maximum allowed temperature spread, degrees Celsius.
+	// Temperature spread, or departure from the expected operating temperature, above which a drift
+	// warning is reported, degrees Celsius. Drift never invalidates the measurements.
 	readonly temperatureTolerance?: number
-	// Robust outlier-rejection threshold in standard deviations.
+	// Robust outlier-rejection threshold in Gaussian standard deviations estimated from the normalized MAD.
 	readonly rejectionSigma?: number
 	// Large-scale illumination removal used for practical PRNU.
 	readonly spatialDetrend?: 'none' | 'emvaHighpass' | 'plane' | 'polynomial'
@@ -129,6 +130,11 @@ export const DEFAULT_SENSOR_CHARACTERIZATION_OPTIONS = {
 	spatialDetrend: 'emvaHighpass',
 	maps: 'none',
 } as const satisfies Partial<SensorCharacterizationOptions>
+
+// Fraction of valid samples at the known digital clip above which a level counts as clipped. Hot,
+// stuck, or bright defect pixels reach the clip at every level without saturating the array, so a
+// smaller fraction keeps the level in the gain, linearity, and saturation analyses alike.
+export const SENSOR_CLIPPED_FRACTION = 0.01
 
 export const BAYER_SENSOR_PLANES: readonly SensorPlane[] = ['red', 'green1', 'green2', 'blue']
 export const MONO_SENSOR_PLANES: readonly SensorPlane[] = ['mono']

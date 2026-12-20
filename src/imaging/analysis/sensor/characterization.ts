@@ -5,7 +5,7 @@ import { measureSensorLinearity, type SensorLinearity } from './linearity'
 import { characterizeSensorTemporal, type PhotonTransferPoint, type SensorBias, type SensorGain, type SensorReadNoise } from './ptc'
 import { computeSensorDynamicRange, detectSensorSaturation, type SensorDynamicRange, type SensorSaturation } from './saturation'
 import { measureSensorSpatial, type SensorPhotoResponse, type SensorSpatialNoise } from './spatial'
-import { BAYER_SENSOR_PLANES, DEFAULT_SENSOR_CHARACTERIZATION_OPTIONS, MONO_SENSOR_PLANES, type SensorCharacterizationInput, type SensorCharacterizationOptions, type SensorFrameSet, type SensorOperatingPoint, type SensorPlane } from './types'
+import { BAYER_SENSOR_PLANES, DEFAULT_SENSOR_CHARACTERIZATION_OPTIONS, MONO_SENSOR_PLANES, SENSOR_CLIPPED_FRACTION, type SensorCharacterizationInput, type SensorCharacterizationOptions, type SensorFrameSet, type SensorOperatingPoint, type SensorPlane } from './types'
 
 // Public orchestration for one sensor operating point. It validates structural acquisition contracts,
 // characterizes each mono/CFA plane independently, and converts recoverable failures into explicit
@@ -32,6 +32,7 @@ export type SensorDiagnosticCode =
 	| 'sourceGradientDetected'
 	| 'tooManySaturatedPixels'
 	| 'darkCurrentMismatch'
+	| 'darkCurrentUnresolved'
 	| 'ampGlowDetected'
 	| 'quantizationCorrectionUnavailable'
 	| 'missingSpectralCalibration'
@@ -164,6 +165,14 @@ function temperatureRange(sets: readonly SensorFrameSet[]): readonly [number, nu
 	return minimum <= maximum ? [minimum, maximum] : undefined
 }
 
+// Reports whether recorded temperatures, degrees Celsius, span more than the tolerance or depart from a
+// finite expected operating temperature by more than it.
+function temperatureDrifted(temperatures: readonly [number, number] | undefined, expected: number | undefined, tolerance: number): boolean {
+	if (!temperatures) return false
+	if (temperatures[1] - temperatures[0] > tolerance) return true
+	return expected !== undefined && Number.isFinite(expected) && Math.max(Math.abs(temperatures[0] - expected), Math.abs(temperatures[1] - expected)) > tolerance
+}
+
 // Reports non-finite numeric metadata that cannot identify a stable sensor operating point.
 function hasNonFiniteOperatingPoint(point: SensorOperatingPoint): boolean {
 	const scalarKeys = ['gain', 'offset', 'temperature', 'bitDepth'] as const
@@ -173,12 +182,12 @@ function hasNonFiniteOperatingPoint(point: SensorOperatingPoint): boolean {
 	return point.size !== undefined && (!Number.isFinite(point.size.width) || !Number.isFinite(point.size.height))
 }
 
-// Reports whether supplied operating-point fields contradict expected fields within temperature tolerance.
-function operatingPointDiffers(expected: SensorOperatingPoint, actual: SensorOperatingPoint, temperatureTolerance: number): boolean {
+// Reports whether supplied configured operating-point fields contradict expected fields. Temperature is a
+// measured condition, not a setting: its drift is reported as a warning and never invalidates the result.
+function operatingPointDiffers(expected: SensorOperatingPoint, actual: SensorOperatingPoint): boolean {
 	if (hasNonFiniteOperatingPoint(actual)) return true
 	const scalarKeys = ['gain', 'offset', 'readoutMode', 'bitDepth', 'camera'] as const
 	for (const key of scalarKeys) if (expected[key] !== undefined && actual[key] !== undefined && expected[key] !== actual[key]) return true
-	if (expected.temperature !== undefined && actual.temperature !== undefined && Math.abs(expected.temperature - actual.temperature) > temperatureTolerance) return true
 	if (expected.binning && actual.binning && (expected.binning[0] !== actual.binning[0] || expected.binning[1] !== actual.binning[1])) return true
 	if (expected.sensorOrigin && actual.sensorOrigin && (expected.sensorOrigin[0] !== actual.sensorOrigin[0] || expected.sensorOrigin[1] !== actual.sensorOrigin[1])) return true
 	if (expected.size !== undefined && actual.size !== undefined && (expected.size.width !== actual.size.width || expected.size.height !== actual.size.height)) return true
@@ -218,6 +227,14 @@ function cfaOffset(operatingPoint: SensorOperatingPoint, sets: readonly SensorFr
 	return reference
 }
 
+// Standard errors a dark-current slope must exceed to count as measured: a one-sided Gaussian false-alarm
+// probability of about 1.3e-3.
+const DARK_CURRENT_RESOLUTION_SIGMA = 3
+
+// Standard errors the hottest tile's excess over the median tile must exceed to count as amp glow: a one-sided
+// Gaussian false-alarm probability of about 2.9e-7, which keeps the maximum of thousands of tiles quiet.
+const AMP_GLOW_SIGMA = 5
+
 // Adds high-level fit and acquisition diagnostics for one plane.
 function diagnosePlane(result: SensorPlaneCharacterization, diagnostics: SensorDiagnostic[]) {
 	const plane = result.plane
@@ -231,8 +248,26 @@ function diagnosePlane(result: SensorPlaneCharacterization, diagnostics: SensorD
 	if (!result.linearity) diagnostics.push({ severity: 'warning', code: 'poorLinearityFit', message: 'Fewer than two compatible positive-stimulus levels were available for linearity.', plane })
 	else if (result.linearity.error > 0.01) diagnostics.push({ severity: 'warning', code: 'poorLinearityFit', message: 'Mean absolute relative linearity error exceeds 1%.', plane })
 	if (result.readNoise.sensorElectrons === undefined) diagnostics.push({ severity: 'info', code: 'quantizationCorrectionUnavailable', message: 'Electronic read noise could not be separated from quantization.', plane })
-	if (result.darkCurrent?.variance !== undefined && Math.abs(result.darkCurrent.mean - result.darkCurrent.variance) / result.darkCurrent.mean > 0.5) diagnostics.push({ severity: 'warning', code: 'darkCurrentMismatch', message: 'Mean- and variance-derived dark currents differ by more than 50%.', plane })
-	if (result.darkCurrent?.ampGlow?.ratio !== undefined && result.darkCurrent.ampGlow.ratio > 1.5) diagnostics.push({ severity: 'warning', code: 'ampGlowDetected', message: 'Maximum tile dark current exceeds 1.5 times the median tile current.', plane })
+	const darkCurrent = result.darkCurrent
+	if (darkCurrent) {
+		const meanResolved = darkCurrent.mean > DARK_CURRENT_RESOLUTION_SIGMA * darkCurrent.meanStandardError
+		const varianceResolved = darkCurrent.variance !== undefined && darkCurrent.varianceStandardError !== undefined && darkCurrent.variance > DARK_CURRENT_RESOLUTION_SIGMA * darkCurrent.varianceStandardError
+		if (!meanResolved)
+			diagnostics.push({
+				severity: 'warning',
+				code: 'darkCurrentUnresolved',
+				message: `The mean dark signal does not grow by ${DARK_CURRENT_RESOLUTION_SIGMA} standard errors over the dark exposures: the dark current is below about ${(DARK_CURRENT_RESOLUTION_SIGMA * darkCurrent.meanStandardError).toPrecision(2)} e⁻/s.`,
+				plane,
+			})
+		else if (varianceResolved) {
+			const difference = Math.abs(darkCurrent.mean - darkCurrent.variance)
+			if (difference > 0.5 * darkCurrent.mean && difference > DARK_CURRENT_RESOLUTION_SIGMA * Math.hypot(darkCurrent.meanStandardError, darkCurrent.varianceStandardError))
+				diagnostics.push({ severity: 'warning', code: 'darkCurrentMismatch', message: 'Mean- and variance-derived dark currents differ by more than 50% and by more than their uncertainty.', plane })
+		}
+		const glow = darkCurrent.ampGlow
+		if (glow && glow.excess > AMP_GLOW_SIGMA * glow.excessStandardError && (glow.median <= 0 || glow.excess > 0.5 * glow.median))
+			diagnostics.push({ severity: 'warning', code: 'ampGlowDetected', message: `The hottest tile's dark current exceeds the median tile by more than 50% and ${AMP_GLOW_SIGMA} standard errors.`, plane })
+	}
 	if (result.prnu) {
 		const reference = result.prnu.corrected?.overall ?? result.prnu.emva.overall
 		if (result.prnu.undetrended.overall > Math.max(0.01, reference * 2)) diagnostics.push({ severity: 'warning', code: 'sourceGradientDetected', message: 'Undetrended response variation substantially exceeds detrended PRNU.', plane })
@@ -244,7 +279,7 @@ function diagnosePlane(result: SensorPlaneCharacterization, diagnostics: SensorD
 	for (let i = 0; i < ordered.length; i++) {
 		const point = ordered[i]
 		if (point.variance <= 0) diagnostics.push({ severity: 'warning', code: 'negativeCorrectedVariance', message: 'Dark correction produced non-positive temporal variance.', plane, level: point.level })
-		if (point.clippedFraction > 0.01) diagnostics.push({ severity: 'warning', code: 'tooManySaturatedPixels', message: 'More than 1% of valid samples reached the known digital clip.', plane, level: point.level })
+		if (point.clippedFraction > SENSOR_CLIPPED_FRACTION) diagnostics.push({ severity: 'warning', code: 'tooManySaturatedPixels', message: 'More than 1% of valid samples reached the known digital clip.', plane, level: point.level })
 		if (i > 0 && ordered[i - 1].signal - point.signal > maximum * 0.01) diagnostics.push({ severity: 'warning', code: 'nonMonotonicResponse', message: 'Dark-corrected response decreases by more than 1% of the observed range.', plane, level: point.level })
 	}
 }
@@ -297,13 +332,12 @@ export function characterizeSensor(input: SensorCharacterizationInput, options: 
 		}
 		let contradictoryOperatingPoint = false
 		if (set.operatingPoint) {
-			contradictoryOperatingPoint = operatingPointDiffers(operatingPointReference, set.operatingPoint, temperatureTolerance)
+			contradictoryOperatingPoint = operatingPointDiffers(operatingPointReference, set.operatingPoint)
 			if (!contradictoryOperatingPoint) operatingPointReference = mergeOperatingPoint(operatingPointReference, set.operatingPoint)
 		}
 		if (set.temperature !== undefined) {
-			const measuredTemperature = { temperature: set.temperature }
-			if (operatingPointDiffers(operatingPointReference, measuredTemperature, temperatureTolerance)) contradictoryOperatingPoint = true
-			else if (!contradictoryOperatingPoint) operatingPointReference = mergeOperatingPoint(operatingPointReference, measuredTemperature)
+			if (!Number.isFinite(set.temperature)) contradictoryOperatingPoint = true
+			else if (!contradictoryOperatingPoint) operatingPointReference = mergeOperatingPoint(operatingPointReference, { temperature: set.temperature })
 		}
 		if (contradictoryOperatingPoint) {
 			diagnostics.push({ severity: 'error', code: 'mixedOperatingPoint', message: 'A frame set contradicts the expected or previously declared sensor operating point.' })
@@ -332,7 +366,8 @@ export function characterizeSensor(input: SensorCharacterizationInput, options: 
 	const skipSpatial = input.spatial !== undefined && input.spatial.dark.exposure !== input.spatial.flat.exposure
 	if (skipSpatial) diagnostics.push({ severity: 'error', code: 'mixedSpatialExposure', message: 'Spatial dark and flat stacks must use the same exposure; DSNU, PRNU, and defect analysis were skipped.' })
 	const temperatures = temperatureRange(sets)
-	if (temperatures && temperatures[1] - temperatures[0] > temperatureTolerance) diagnostics.push({ severity: 'warning', code: 'temperatureDrift', message: `Recorded temperature span exceeds ${temperatureTolerance} °C.` })
+	if (temperatureDrifted(temperatures, input.operatingPoint.temperature, temperatureTolerance))
+		diagnostics.push({ severity: 'warning', code: 'temperatureDrift', message: `Recorded temperatures span more than ${temperatureTolerance} °C or depart from the expected temperature by more than that; dark current depends on temperature.` })
 
 	const offset = bayer ? cfaOffset(operatingPointReference, sets) : undefined
 	if (bayer && (!offset || channels !== 1 || (operatingPointReference.binning && (operatingPointReference.binning[0] !== 1 || operatingPointReference.binning[1] !== 1)))) {
@@ -344,6 +379,9 @@ export function characterizeSensor(input: SensorCharacterizationInput, options: 
 
 	const digitalMaximum = options.digitalClip ?? minimumDigitalMaximum(sets)
 	const planes = options.planes ?? (bayer ? BAYER_SENSOR_PLANES : MONO_SENSOR_PLANES)
+	// Bias and exposure-matched darks measure the frame-to-frame offset noise of the dark-current slope.
+	const offsetReferences: SensorFrameSet[] = [input.bias]
+	for (const flat of input.flats) if (flat.darkFrames) offsetReferences.push({ frames: flat.darkFrames, exposure: flat.exposure })
 	const results: SensorPlaneCharacterization[] = []
 	for (const plane of planes) {
 		try {
@@ -355,7 +393,7 @@ export function characterizeSensor(input: SensorCharacterizationInput, options: 
 			let darkCurrent: SensorDarkCurrent | undefined
 			if (input.darks && input.darks.length >= 3 && temporal.gain) {
 				try {
-					darkCurrent = measureSensorDarkCurrent(input.darks, temporal.gain.conversion, { area: roi, plane, cfaOffset: offset, digitalClip: digitalMaximum, tile: options.tile })
+					darkCurrent = measureSensorDarkCurrent(input.darks, temporal.gain.conversion, { area: roi, plane, cfaOffset: offset, digitalClip: digitalMaximum, tile: options.tile, offsetReferences })
 				} catch (error) {
 					diagnostics.push({ severity: 'error', code: 'insufficientDarkLevels', message: error instanceof Error ? error.message : 'Dark-current analysis failed.', plane })
 				}

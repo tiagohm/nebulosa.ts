@@ -1,13 +1,17 @@
 import { weightedLinearRegression, weightedLinearRegressionScore, type LinearRegression } from '../../../math/numerical/regression'
-import { medianOf } from '../../../math/numerical/statistics'
+import { medianBySelectionOf } from '../../../math/numerical/statistics'
 import { resolveSensorArea, validateSensorSpatialStack } from './grid'
 import { aggregateSensorPairs, measureSensorPair, type SensorPairAggregate, type SensorPairOptions, type SensorPairStatistics } from './pair'
 import type { SensorRegressionFit } from './ptc'
 import type { SensorFrameSet, SensorPlane, SensorTileOptions } from './types'
 
 // Dark-current analysis across multiple exposure times. Mean and temporal-variance slopes are fitted
-// independently with unknown intercepts and converted to electrons/pixel/second. Optional tile slopes
-// retain localized amp-glow structure without allocating full-resolution maps.
+// independently with unknown intercepts and converted to electrons/pixel/second, each with a standard
+// error: the frame-to-frame offset noise measured by the drift within each pair, of the darks and of any
+// offset references, bounds the mean slope, and Gaussian sampling of the pair variances bounds the
+// variance slope. Optional tile slopes retain localized amp-glow structure without allocating
+// full-resolution maps; frame offsets are common to every tile and cancel from the excess of the hottest
+// tile over the median one.
 
 // Tile-resolved dark-current summary used to identify localized amplifier glow.
 export interface SensorAmpGlow {
@@ -19,24 +23,35 @@ export interface SensorAmpGlow {
 	readonly columns: number
 	// Number of tile rows.
 	readonly rows: number
-	// Dark-current slope for each row-major tile, electrons/pixel/second; NaN marks an empty or unfittable tile.
+	// Dark-current slope for each row-major tile, electrons/pixel/second, unclamped so noise may make it
+	// negative; NaN marks an empty or unfittable tile.
 	readonly current: Float32Array
 	// Median tile current, electrons/pixel/second.
 	readonly median: number
 	// Maximum tile current, electrons/pixel/second.
 	readonly maximum: number
-	// Maximum minus median tile current, electrons/pixel/second.
+	// Maximum minus median tile current, electrons/pixel/second; frame offsets common to every tile cancel.
 	readonly excess: number
+	// Standard error of the excess from the temporal noise of the hottest and a median tile mean,
+	// electrons/pixel/second.
+	readonly excessStandardError: number
 	// Maximum-to-median ratio when the median is positive.
 	readonly ratio?: number
 }
 
 // Dark-current estimates from mean and temporal-variance growth.
 export interface SensorDarkCurrent {
-	// Current estimated from mean dark signal, electrons/pixel/second.
+	// Current estimated from mean dark signal, clamped at zero, electrons/pixel/second.
 	readonly mean: number
+	// Standard error of the mean-derived current, electrons/pixel/second: the larger of the frame-offset
+	// noise measured by the drift within each dark and offset-reference pair and the scatter of the fit
+	// residuals. A current below a few standard errors is unresolved rather than measured.
+	readonly meanStandardError: number
 	// Current estimated independently from temporal variance, electrons/pixel/second.
 	readonly variance?: number
+	// Standard error of the variance-derived current, electrons/pixel/second: the larger of Gaussian
+	// sampling of the pair variances and the scatter of the fit residuals; present with variance.
+	readonly varianceStandardError?: number
 	// Weighted mean-signal regression report.
 	readonly meanFit: SensorRegressionFit
 	// Weighted temporal-variance regression report.
@@ -51,6 +66,47 @@ export interface SensorDarkCurrent {
 export interface SensorDarkCurrentOptions extends SensorPairOptions {
 	// Tile dimensions for amp-glow analysis; defaults to 64x64 output pixels.
 	readonly tile?: Readonly<SensorTileOptions>
+	// Further dark-type sets, such as bias and exposure-matched darks, whose pair drift joins the estimate of
+	// the frame-to-frame offset noise; they are never fitted, so their exposure may be any.
+	readonly offsetReferences?: readonly SensorFrameSet[]
+}
+
+// Dark pair aggregate at one exact exposure duration, seconds.
+interface SensorDarkLevel {
+	// Exposure duration shared by every pair of the level, seconds.
+	readonly exposure: number
+	// Weighted aggregate of the level's non-overlapping pairs.
+	readonly statistics: SensorPairAggregate
+}
+
+// Dark levels in ascending exposure with the offset noise of one pair mean.
+interface SensorDarkLevels {
+	// Levels sorted by ascending exposure, at least three distinct durations.
+	readonly levels: readonly SensorDarkLevel[]
+	// Variance of one pair's mean level from frame-to-frame offset and temporal noise, DN²: one quarter of
+	// the mean squared first-minus-second drift over every dark and offset-reference pair, since
+	// drift = A − B and mean = (A + B) / 2.
+	readonly pairMeanVariance: number
+}
+
+// Standard error of a weighted least-squares slope whose sample i has known variance, by the sandwich
+// formula sqrt(Σ wᵢ²(xᵢ−x̄)²σᵢ²) / Σ wᵢ(xᵢ−x̄)², in y units per x unit; valid for any positive weights.
+// Returns +Infinity when the abscissae do not vary.
+function knownVarianceSlopeError(x: Float64Array, weights: Float64Array, variances: Float64Array): number {
+	let weightSum = 0
+	let xMean = 0
+	for (let i = 0; i < x.length; i++) {
+		weightSum += weights[i]
+		xMean += (x[i] - xMean) * (weights[i] / weightSum)
+	}
+	let sxx = 0
+	let numerator = 0
+	for (let i = 0; i < x.length; i++) {
+		const dx = x[i] - xMean
+		sxx += weights[i] * dx * dx
+		numerator += weights[i] * weights[i] * dx * dx * variances[i]
+	}
+	return sxx > 0 ? Math.sqrt(numerator) / sxx : Number.POSITIVE_INFINITY
 }
 
 // Converts generic weighted score fields into the sensor regression contract.
@@ -72,11 +128,14 @@ function planeSlot(pattern: string | undefined, plane: SensorPlane | undefined):
 	return slot
 }
 
-// Measures and groups non-overlapping dark pairs by exact exposure duration.
-function darkLevels(darks: readonly SensorFrameSet[], options: Partial<SensorPairOptions>): readonly { exposure: number; statistics: SensorPairAggregate }[] {
+// Measures and groups non-overlapping dark pairs by exact exposure duration, pooling their drift with that
+// of the offset-reference pairs.
+function darkLevels(darks: readonly SensorFrameSet[], options: Partial<SensorDarkCurrentOptions>): SensorDarkLevels {
 	const reference = darks[0]?.frames[0]
 	if (!reference) throw new RangeError('dark-current analysis requires a non-empty reference stack')
 	for (const set of darks) validateSensorSpatialStack(set, reference)
+	const offsetReferences = options.offsetReferences ?? []
+	for (const set of offsetReferences) validateSensorSpatialStack(set, reference)
 	const grouped = new Map<number, SensorPairStatistics[]>()
 	for (const set of darks) {
 		if (!Number.isFinite(set.exposure) || !(set.exposure >= 0)) throw new RangeError('dark exposure must be finite and non-negative')
@@ -84,17 +143,30 @@ function darkLevels(darks: readonly SensorFrameSet[], options: Partial<SensorPai
 		if (!group) grouped.set(set.exposure, (group = []))
 		for (let i = 0; i + 1 < set.frames.length; i += 2) group.push(measureSensorPair(set.frames[i], set.frames[i + 1], options))
 	}
-	const levels: { exposure: number; statistics: SensorPairAggregate }[] = []
+	const levels: SensorDarkLevel[] = []
+	let squaredDrift = 0
+	let pairCount = 0
 	for (const [exposure, pairs] of grouped) {
-		if (pairs.length > 0) levels.push({ exposure, statistics: aggregateSensorPairs(pairs) })
+		if (pairs.length === 0) continue
+		levels.push({ exposure, statistics: aggregateSensorPairs(pairs) })
+		for (const pair of pairs) squaredDrift += pair.drift * pair.drift
+		pairCount += pairs.length
 	}
 	if (levels.length < 3) throw new RangeError('dark-current regression requires at least three distinct exposure times')
+	for (const set of offsetReferences) {
+		for (let i = 0; i + 1 < set.frames.length; i += 2) {
+			const { drift } = measureSensorPair(set.frames[i], set.frames[i + 1], options)
+			squaredDrift += drift * drift
+			pairCount++
+		}
+	}
 	levels.sort((a, b) => a.exposure - b.exposure)
-	return levels
+	return { levels, pairMeanVariance: squaredDrift / pairCount / 4 }
 }
 
-// Computes the mean of one frame stack for each output tile and selected sensor plane, skipping nonzero mask samples.
-function tileMeans(set: SensorFrameSet, tileWidth: number, tileHeight: number, area: Readonly<{ left: number; top: number; right: number; bottom: number }>, plane: SensorPlane | undefined, cfaOffset: readonly [number, number] | undefined, mask: Readonly<Uint8Array> | undefined): Float64Array {
+// Computes the mean of one frame stack for each output tile and selected sensor plane, skipping nonzero mask
+// samples, with the number of samples (pixels times frames) behind each mean.
+function tileMeans(set: SensorFrameSet, tileWidth: number, tileHeight: number, area: Readonly<{ left: number; top: number; right: number; bottom: number }>, plane: SensorPlane | undefined, cfaOffset: readonly [number, number] | undefined, mask: Readonly<Uint8Array> | undefined): readonly [Float64Array, Uint32Array] {
 	const first = set.frames[0]
 	const { width, bayer } = first.metadata
 	const columns = Math.ceil((area.right - area.left) / tileWidth)
@@ -123,11 +195,12 @@ function tileMeans(set: SensorFrameSet, tileWidth: number, tileHeight: number, a
 	}
 
 	for (let i = 0; i < sums.length; i++) sums[i] = counts[i] > 0 ? sums[i] / counts[i] : Number.NaN
-	return sums
+	return [sums, counts]
 }
 
-// Fits per-tile dark slopes and summarizes localized current above the median tile.
-function measureAmpGlow(darks: readonly SensorFrameSet[], conversionGain: number, options: Partial<SensorDarkCurrentOptions>): SensorAmpGlow | undefined {
+// Fits per-tile dark slopes and summarizes localized current above the median tile. The temporal variance of
+// each exposure level gives the noise of every tile mean, hence the standard error of the excess.
+function measureAmpGlow(darks: readonly SensorFrameSet[], levels: readonly SensorDarkLevel[], conversionGain: number, options: Partial<SensorDarkCurrentOptions>): SensorAmpGlow | undefined {
 	const first = darks[0]?.frames[0]
 	if (!first) return undefined
 	const tileWidth = options.tile?.width ?? 64
@@ -137,68 +210,88 @@ function measureAmpGlow(darks: readonly SensorFrameSet[], conversionGain: number
 	const columns = Math.ceil((area.right - area.left) / tileWidth)
 	const rows = Math.ceil((area.bottom - area.top) / tileHeight)
 	const tileCount = columns * rows
-	const levels = darks.toSorted((a, b) => a.exposure - b.exposure)
-	const unique = new Set(levels.map((level) => level.exposure))
+	const sets = darks.toSorted((a, b) => a.exposure - b.exposure)
+	const unique = new Set(sets.map((set) => set.exposure))
 	if (unique.size < 3) return undefined
-	const means = levels.map((level) => tileMeans(level, tileWidth, tileHeight, area, options.plane, options.cfaOffset, options.mask))
-	const x = new Float64Array(levels.length)
-	const y = new Float64Array(levels.length)
-	const weights = new Float64Array(levels.length)
-	for (let i = 0; i < levels.length; i++) {
-		x[i] = levels[i].exposure
-		weights[i] = levels[i].frames.length
+	const temporalVariance = new Map<number, number>()
+	for (const level of levels) temporalVariance.set(level.exposure, level.statistics.variance)
+	const means = sets.map((set) => tileMeans(set, tileWidth, tileHeight, area, options.plane, options.cfaOffset, options.mask))
+	const x = new Float64Array(sets.length)
+	const y = new Float64Array(sets.length)
+	const weights = new Float64Array(sets.length)
+	const variances = new Float64Array(sets.length)
+	for (let i = 0; i < sets.length; i++) {
+		x[i] = sets[i].exposure
+		weights[i] = sets[i].frames.length
 	}
 
 	const current = new Float32Array(tileCount)
 	current.fill(Number.NaN)
-	const sorted = new Float64Array(tileCount)
+	const sortedCurrents = new Float64Array(tileCount)
+	const sortedErrors = new Float64Array(tileCount)
 	let maximum = Number.NEGATIVE_INFINITY
+	let maximumError = Number.NaN
 	let validCount = 0
 	for (let tile = 0; tile < tileCount; tile++) {
 		let valid = true
-		for (let level = 0; level < levels.length; level++) {
-			y[level] = means[level][tile]
+		for (let level = 0; level < sets.length; level++) {
+			const [tileMean, counts] = means[level]
+			y[level] = tileMean[tile]
+			variances[level] = (temporalVariance.get(sets[level].exposure) ?? Number.NaN) / counts[tile]
 			valid &&= Number.isFinite(y[level])
 		}
 		if (!valid) continue
 		try {
 			const regression = weightedLinearRegression(x, y, weights)
-			const value = Math.max(0, regression.slope * conversionGain)
+			const value = regression.slope * conversionGain
+			const error = knownVarianceSlopeError(x, weights, variances) * conversionGain
 			current[tile] = value
-			sorted[validCount++] = value
-			maximum = Math.max(maximum, value)
+			sortedCurrents[validCount] = value
+			sortedErrors[validCount++] = error
+			if (value > maximum) {
+				maximum = value
+				maximumError = error
+			}
 		} catch {
 			continue
 		}
 	}
 	if (validCount === 0) return undefined
-	const median = medianOf(sorted.subarray(0, validCount).sort())
+	const median = medianBySelectionOf(sortedCurrents, validCount)
 	const excess = maximum - median
-	return { tileWidth, tileHeight, columns, rows, current, median, maximum, excess, ratio: median > 0 ? maximum / median : undefined }
+	const excessStandardError = Math.hypot(maximumError, medianBySelectionOf(sortedErrors, validCount))
+	return { tileWidth, tileHeight, columns, rows, current, median, maximum, excess, excessStandardError, ratio: median > 0 ? maximum / median : undefined }
 }
 
-// Estimates dark current from mean and temporal-variance growth across exposure times.
+// Estimates dark current from mean and temporal-variance growth across exposure times, with standard errors.
 export function measureSensorDarkCurrent(darks: readonly SensorFrameSet[], conversionGain: number, options: Partial<SensorDarkCurrentOptions> = {}): SensorDarkCurrent {
 	if (!Number.isFinite(conversionGain) || !(conversionGain > 0)) throw new RangeError('dark-current conversion gain must be finite and positive')
-	const levels = darkLevels(darks, options)
+	const { levels, pairMeanVariance } = darkLevels(darks, options)
 	const x = new Float64Array(levels.length)
 	const means = new Float64Array(levels.length)
 	const variances = new Float64Array(levels.length)
 	const weights = new Float64Array(levels.length)
+	const meanNoise = new Float64Array(levels.length)
+	const varianceNoise = new Float64Array(levels.length)
 	for (let i = 0; i < levels.length; i++) {
+		const { statistics } = levels[i]
 		x[i] = levels[i].exposure
-		means[i] = levels[i].statistics.mean
-		variances[i] = levels[i].statistics.variance
-		weights[i] = levels[i].statistics.sampleCount
+		means[i] = statistics.mean
+		variances[i] = statistics.variance
+		weights[i] = statistics.sampleCount
+		meanNoise[i] = pairMeanVariance / statistics.pairCount
+		varianceNoise[i] = (2 * statistics.variance * statistics.variance) / statistics.sampleCount
 	}
 
 	const meanRegression = weightedLinearRegression(x, means, weights)
 	if (!Number.isFinite(meanRegression.slope)) throw new RangeError('dark mean slope must be finite')
 	const mean = Math.max(0, meanRegression.slope) * conversionGain
 	const meanFit = sensorFit(meanRegression, x, means, weights)
+	const meanStandardError = Math.max(knownVarianceSlopeError(x, weights, meanNoise), meanFit.slopeStandardError ?? 0) * conversionGain
 	const varianceRegression = weightedLinearRegression(x, variances, weights)
 	const variance = varianceRegression.slope > 0 ? varianceRegression.slope * conversionGain * conversionGain : undefined
 	const varianceFit = variance === undefined ? undefined : sensorFit(varianceRegression, x, variances, weights)
+	const varianceStandardError = varianceFit === undefined ? undefined : Math.max(knownVarianceSlopeError(x, weights, varianceNoise), varianceFit.slopeStandardError ?? 0) * conversionGain * conversionGain
 	let temperatureSum = 0
 	let temperatureCount = 0
 	for (const dark of darks) {
@@ -209,5 +302,5 @@ export function measureSensorDarkCurrent(darks: readonly SensorFrameSet[], conve
 		}
 	}
 
-	return { mean, variance, meanFit, varianceFit, temperature: temperatureCount > 0 ? temperatureSum / temperatureCount : undefined, ampGlow: measureAmpGlow(darks, conversionGain, options) }
+	return { mean, meanStandardError, variance, varianceStandardError, meanFit, varianceFit, temperature: temperatureCount > 0 ? temperatureSum / temperatureCount : undefined, ampGlow: measureAmpGlow(darks, levels, conversionGain, options) }
 }

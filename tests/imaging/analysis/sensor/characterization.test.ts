@@ -5,12 +5,13 @@ import type { DigitalImage } from '../../../../src/imaging/model/types'
 
 // End-to-end MVP tests use deterministic pair variances and a clipped response plateau.
 
-// Creates an eight-pixel digital frame pair with exact mean and temporal variance.
-function pairedFrames(mean: number, variance: number): readonly [DigitalImage, DigitalImage] {
+// Creates a two-row digital frame pair with exact mean and temporal variance, eight pixels by default.
+function pairedFrames(mean: number, variance: number, width: number = 4): readonly [DigitalImage, DigitalImage] {
 	const difference = Math.sqrt(2 * variance)
-	const first = new Float64Array(8)
-	const second = new Float64Array(8)
-	for (let i = 0; i < 8; i++) {
+	const pixels = width * 2
+	const first = new Float64Array(pixels)
+	const second = new Float64Array(pixels)
+	for (let i = 0; i < pixels; i++) {
 		const signed = (i & 1) === 0 ? difference : -difference
 		first[i] = mean + signed / 2
 		second[i] = mean - signed / 2
@@ -19,9 +20,9 @@ function pairedFrames(mean: number, variance: number): readonly [DigitalImage, D
 	// Wraps a synthetic raw buffer as a digital sensor image.
 	function image(raw: Float64Array): DigitalImage {
 		return {
-			header: { SIMPLE: true, BITPIX: 16, NAXIS: 2, NAXIS1: 4, NAXIS2: 2 },
+			header: { SIMPLE: true, BITPIX: 16, NAXIS: 2, NAXIS1: width, NAXIS2: 2 },
 			raw,
-			metadata: { width: 4, height: 2, channels: 1, pixelCount: 8, pixelSizeInBytes: 2, strideInBytes: 8, stride: 4, bitpix: 16, bayer: undefined },
+			metadata: { width, height: 2, channels: 1, pixelCount: pixels, pixelSizeInBytes: 2, strideInBytes: width * 2, stride: width, bitpix: 16, bayer: undefined },
 			sampleScale: 'digital',
 			digitalRange: [0, 65535],
 			quantizationStep: 1,
@@ -205,7 +206,7 @@ test('accepts frame-set temperature drift within the configured tolerance', () =
 	expect(result.diagnostics.some((diagnostic) => diagnostic.code === 'temperatureDrift')).toBeFalse()
 })
 
-test('rejects top-level frame temperatures outside the expected operating point', () => {
+test('warns without rejecting when frame temperatures depart from the expected operating point', () => {
 	const frames = pairedFrames(100, 2)
 	const result = characterizeSensor({
 		operatingPoint: { temperature: -10 },
@@ -213,8 +214,22 @@ test('rejects top-level frame temperatures outside the expected operating point'
 		flats: [{ frames: pairedFrames(200, 20), exposure: 1, temperature: -5 }],
 	})
 
-	expect(result.planes).toHaveLength(0)
-	expect(result.diagnostics.some((diagnostic) => diagnostic.code === 'mixedOperatingPoint' && diagnostic.severity === 'error')).toBeTrue()
+	expect(result.planes).toHaveLength(1)
+	expect(result.diagnostics.some((diagnostic) => diagnostic.code === 'mixedOperatingPoint')).toBeFalse()
+	expect(result.diagnostics.some((diagnostic) => diagnostic.code === 'temperatureDrift' && diagnostic.severity === 'warning')).toBeTrue()
+})
+
+test('keeps every measurement of an uncooled sensor warming across the session', () => {
+	const flats: SensorFlatFrameSet[] = [100, 200, 400, 600].map((signal, index) => ({ frames: pairedFrames(1000 + signal, 4 + signal * 0.5), darkFrames: pairedFrames(1000, 4), exposure: index + 1, temperature: 20.2 + index * 0.2 }))
+	const darks = [10, 20, 30].map((exposure, index) => ({ frames: pairedFrames(1000 + 5 * exposure, 4 + 2.5 * exposure), exposure, temperature: 21 + index * 0.25 }))
+	const result = characterizeSensor({ operatingPoint: { temperature: 20.8 }, bias: { frames: pairedFrames(1000, 4), exposure: 0.001, temperature: 20 }, flats, darks })
+
+	expect(result.planes).toHaveLength(1)
+	expect(result.planes[0].gain?.system).toBeCloseTo(0.5, 10)
+	expect(result.planes[0].darkCurrent?.mean).toBeCloseTo(10, 10)
+	expect(result.acquisition.temperatures).toEqual([20, 21.5])
+	expect(result.diagnostics.some((diagnostic) => diagnostic.code === 'mixedOperatingPoint')).toBeFalse()
+	expect(result.diagnostics.some((diagnostic) => diagnostic.code === 'temperatureDrift' && diagnostic.severity === 'warning')).toBeTrue()
 })
 
 test('rejects non-finite frame-set operating temperatures before merging', () => {
@@ -376,16 +391,51 @@ test('preserves temporal characterization when spatial stack exposures differ', 
 })
 
 test('warns darkCurrentMismatch when mean and variance dark currents disagree', () => {
+	// Twenty thousand samples per frame resolve the variance slope: a pair variance's Gaussian error is √(2/N) of it.
+	const width = 10000
 	const flats: SensorFlatFrameSet[] = []
 	for (let level = 1; level <= 10; level++) {
 		const signal = Math.min(level * 100, 700)
-		flats.push({ frames: pairedFrames(1000 + signal, 4 + signal * 0.5), darkFrames: pairedFrames(1000, 4), exposure: level })
+		flats.push({ frames: pairedFrames(1000 + signal, 4 + signal * 0.5, width), darkFrames: pairedFrames(1000, 4, width), exposure: level })
 	}
-	const darks = [0, 10, 20, 30, 40, 50].map((exposure) => ({ frames: pairedFrames(1000 + 5 * exposure, 4 + 0.1 * exposure), exposure }))
-	const result = characterizeSensor({ operatingPoint: {}, bias: { frames: pairedFrames(1000, 4), exposure: 0.001 }, flats, darks })
+	const darks = [0, 10, 20, 30, 40, 50].map((exposure) => ({ frames: pairedFrames(1000 + 5 * exposure, 4 + 0.1 * exposure, width), exposure }))
+	const result = characterizeSensor({ operatingPoint: {}, bias: { frames: pairedFrames(1000, 4, width), exposure: 0.001 }, flats, darks })
 
 	expect(result.planes).toHaveLength(1)
 	expect(result.planes[0].darkCurrent?.mean).toBeCloseTo(10, 10)
 	expect(result.planes[0].darkCurrent?.variance).toBeCloseTo(0.4, 10)
 	expect(result.diagnostics.some((diagnostic) => diagnostic.code === 'darkCurrentMismatch' && diagnostic.severity === 'warning')).toBeTrue()
+})
+
+test('does not compare dark currents that the uncertainty of eight samples cannot tell apart', () => {
+	const flats: SensorFlatFrameSet[] = [100, 200, 400, 600].map((signal, index) => ({ frames: pairedFrames(1000 + signal, 4 + signal * 0.5), darkFrames: pairedFrames(1000, 4), exposure: index + 1 }))
+	const darks = [0, 10, 20, 30, 40, 50].map((exposure) => ({ frames: pairedFrames(1000 + 5 * exposure, 4 + 0.1 * exposure), exposure }))
+	const result = characterizeSensor({ operatingPoint: {}, bias: { frames: pairedFrames(1000, 4), exposure: 0.001 }, flats, darks })
+
+	expect(result.planes[0].darkCurrent?.variance).toBeCloseTo(0.4, 10)
+	expect(result.planes[0].darkCurrent?.varianceStandardError).toBeGreaterThan(0.4 / 3)
+	expect(result.diagnostics.some((diagnostic) => diagnostic.code === 'darkCurrentMismatch')).toBeFalse()
+})
+
+test('reports a dark current hidden by frame-to-frame offset noise as unresolved', () => {
+	// Every dark-type pair, bias and matched darks included, drifts by 2 DN between its frames, so a pair mean
+	// carries 1 DN of offset noise.
+	const drifting = (mean: number) => {
+		const [first, second] = pairedFrames(mean, 4)
+		return [
+			{ ...first, raw: first.raw.map((value) => value + 1) },
+			{ ...second, raw: second.raw.map((value) => value - 1) },
+		] as const
+	}
+	const flats: SensorFlatFrameSet[] = [100, 200, 400, 600].map((signal, index) => ({ frames: pairedFrames(1000 + signal, 4 + signal * 0.5), darkFrames: drifting(1000), exposure: index + 1 }))
+	const darks = [60, 180, 300].map((exposure) => ({ frames: drifting(1000 + 0.001 * exposure), exposure }))
+	const result = characterizeSensor({ operatingPoint: {}, bias: { frames: drifting(1000), exposure: 0.001 }, flats, darks })
+	const darkCurrent = result.planes[0].darkCurrent!
+
+	expect(darkCurrent.mean).toBeCloseTo(0.002, 10)
+	// One DN over √(Σ(t − t̄)²) = √28800 s, times 2 e⁻/DN.
+	expect(darkCurrent.meanStandardError).toBeCloseTo(2 / Math.sqrt(28800), 10)
+	expect(result.diagnostics.some((diagnostic) => diagnostic.code === 'darkCurrentUnresolved' && diagnostic.severity === 'warning')).toBeTrue()
+	expect(result.diagnostics.some((diagnostic) => diagnostic.code === 'darkCurrentMismatch')).toBeFalse()
+	expect(result.diagnostics.some((diagnostic) => diagnostic.code === 'ampGlowDetected')).toBeFalse()
 })

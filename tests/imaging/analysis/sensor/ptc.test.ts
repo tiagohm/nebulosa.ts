@@ -161,3 +161,40 @@ test('keeps invalid positive PTC points out of the gain fit', () => {
 	expect(annotated[1].fitRejectionReasons).toContain('invalidPoint')
 	expect(gain?.system).toBeCloseTo(0.5, 12)
 })
+
+test('keeps levels whose isolated defects reach the digital clip in the gain fit', () => {
+	const point = (level: number, signal: number, clippedFraction: number, darkClippedFraction: number): PhotonTransferPoint => ({
+		level,
+		exposure: level + 1,
+		signal,
+		variance: signal * 0.5,
+		darkMean: 100,
+		darkVariance: 4,
+		clippedFraction,
+		darkClippedFraction,
+		pairCount: 1,
+		valid: true,
+		selectedForGainFit: false,
+		fitRejectionReasons: [],
+	})
+	// One stuck pixel at the clip in a 512×512 crop is a 2^-18 fraction of the samples of every flat and dark.
+	const stuck = 2 ** -18
+	const [annotated, gain] = fitPhotonTransferGain([point(0, 1000, stuck, stuck), point(1, 2000, stuck, stuck), point(2, 3000, stuck, stuck), point(3, 4000, 0.02, stuck)], [0, 1])
+
+	expect(gain?.system).toBeCloseTo(0.5, 12)
+	expect(annotated.slice(0, 3).every((item) => item.selectedForGainFit)).toBeTrue()
+	expect(annotated[3].fitRejectionReasons).toContain('clipped')
+})
+
+test('recovers the ADC code spacing of frames scaled into a 16-bit container', () => {
+	// A 12-bit ADC scaled by 16: every bias sample is an odd multiple of 16 DN, 1616 ± 32.
+	const bias: SensorFrameSet = { frames: pairedFrames(1616, 2048), exposure: 0.001 }
+	const flats: SensorFlatFrameSet[] = [400, 800, 1200, 1600].map((signal, index) => ({ frames: pairedFrames(1600 + signal, 2048 + 0.5 * signal), darkFrames: pairedFrames(1600, 2048), exposure: index + 1 }))
+	const scaled = characterizeSensorTemporal(bias, flats)
+	const native = characterizeSensorTemporal({ frames: pairedFrames(1601, 2048), exposure: 0.001 }, flats)
+
+	expect(scaled.readNoise.quantizationStep).toBe(16)
+	expect(scaled.readNoise.sensorElectrons).toBeCloseTo(Math.sqrt(2048 - 256 / 12) * 2, 10)
+	expect(native.readNoise.quantizationStep).toBe(1)
+	expect(native.readNoise.sensorElectrons).toBeCloseTo(Math.sqrt(2048 - 1 / 12) * 2, 10)
+})

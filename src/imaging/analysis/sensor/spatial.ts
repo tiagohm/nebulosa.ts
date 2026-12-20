@@ -8,13 +8,13 @@ import type { SensorFrameSet, SensorPlane, SensorSpatialBuffers, SensorTileOptio
 // retains only a bounded halo needed by the EMVA 7x7, 11x11, and binomial 3x3 high-pass sequence.
 // Population spatial moments, sample temporal variance, profiles, and optional maps are returned fresh.
 
-// Row, column, and residual-pixel spatial RMS components as dimensionless fractions.
+// Row, column, and residual-pixel spatial RMS components, split as EMVA 1288 4.0 does.
 export interface SensorSpatialComponents {
 	// Overall spatial RMS.
 	readonly overall: number
-	// Row-correlated spatial RMS.
+	// Row-correlated spatial RMS, without the pixel variance each row mean retains.
 	readonly rows: number
-	// Column-correlated spatial RMS.
+	// Column-correlated spatial RMS, without the pixel variance each column mean retains.
 	readonly columns: number
 	// Residual pixel spatial RMS after row/column decomposition.
 	readonly pixels: number
@@ -437,11 +437,19 @@ function surfaceValue(coefficients: Float64Array, x: number, y: number): number 
 	return coefficients.length === 3 ? coefficients[0] + coefficients[1] * x + coefficients[2] * y : coefficients[0] + coefficients[1] * x + coefficients[2] * y + coefficients[3] * x * x + coefficients[4] * x * y + coefficients[5] * y * y
 }
 
-// Converts total/row/column variances into a non-negative RMS decomposition and applies scale.
-function components(totalVariance: number, rowVariance: number, columnVariance: number, scale: number): SensorSpatialComponents {
+// Converts total variance and the variances of row and column means into a non-negative RMS decomposition
+// scaled by scale. As in EMVA 1288 4.0, a row mean over N samples retains s²pixel/N and a column mean over M
+// samples s²pixel/M, so s²pixel = (total − rowMeans − columnMeans)·MN/(MN − M − N) and each structured part
+// is its mean variance minus that residue; grids too small for the correction keep the mean variances.
+// Negative parts clamp at zero and rows plus columns are rescaled to never exceed the total.
+function components(totalVariance: number, rowMeanVariance: number, columnMeanVariance: number, samplesPerRow: number, samplesPerColumn: number, scale: number): SensorSpatialComponents {
 	const total = Math.max(0, totalVariance)
-	let rows = Math.max(0, rowVariance)
-	let columns = Math.max(0, columnVariance)
+	const rowMeans = Math.max(0, rowMeanVariance)
+	const columnMeans = Math.max(0, columnMeanVariance)
+	const denominator = samplesPerRow * samplesPerColumn - samplesPerRow - samplesPerColumn
+	const pixel = denominator > 0 ? Math.max(0, ((total - rowMeans - columnMeans) * samplesPerRow * samplesPerColumn) / denominator) : 0
+	let rows = Math.max(0, rowMeans - (denominator > 0 ? pixel / samplesPerRow : 0))
+	let columns = Math.max(0, columnMeans - (denominator > 0 ? pixel / samplesPerColumn : 0))
 	if (rows + columns > total && rows + columns > 0) {
 		const factor = total / (rows + columns)
 		rows *= factor
@@ -449,6 +457,18 @@ function components(totalVariance: number, rowVariance: number, columnVariance: 
 	}
 	const pixels = Math.max(0, total - rows - columns)
 	return { overall: Math.sqrt(total) * scale, rows: Math.sqrt(rows) * scale, columns: Math.sqrt(columns) * scale, pixels: Math.sqrt(pixels) * scale }
+}
+
+// Returns the mean number of samples behind each non-empty row or column mean.
+function samplesPerProfile(counts: Uint32Array): number {
+	let total = 0
+	let profiles = 0
+	for (let i = 0; i < counts.length; i++) {
+		if (counts[i] === 0) continue
+		total += counts[i]
+		profiles++
+	}
+	return profiles > 0 ? total / profiles : 0
 }
 
 // Computes variance of repeated row or column effects weighted by their sample counts.
@@ -661,12 +681,14 @@ export function measureSensorSpatial(dark: SensorFrameSet, flat: SensorFrameSet,
 	const signalTotalVariance = Math.max(0, signalM2 / count - darkTemporal - brightTemporal)
 	const signalRowVariance = Math.max(0, effectVariance(signalSpatialRow, rowCounts, signalMean) - weightedTemporalVariance(darkProfileTemporal.rawRows, rowCounts) - weightedTemporalVariance(brightProfileTemporal.rawRows, rowCounts))
 	const signalColumnVariance = Math.max(0, effectVariance(signalSpatialColumn, columnCounts, signalMean) - weightedTemporalVariance(darkProfileTemporal.rawColumns, columnCounts) - weightedTemporalVariance(brightProfileTemporal.rawColumns, columnCounts))
-	const dsnuComponents = components(darkTotalVariance, darkRowVariance, darkColumnVariance, conversionGain)
+	const samplesPerRow = samplesPerProfile(rowCounts)
+	const samplesPerColumn = samplesPerProfile(columnCounts)
+	const dsnuComponents = components(darkTotalVariance, darkRowVariance, darkColumnVariance, samplesPerRow, samplesPerColumn, conversionGain)
 	const emvaTotal = Math.max(0, brightTotalVariance - darkTotalVariance)
 	const emvaRows = Math.max(0, brightRowVariance - darkRowVariance)
 	const emvaColumns = Math.max(0, brightColumnVariance - darkColumnVariance)
-	const emva = components(emvaTotal, emvaRows, emvaColumns, 1 / signalMean)
-	const undetrended = components(signalTotalVariance, signalRowVariance, signalColumnVariance, 1 / signalMean)
+	const emva = components(emvaTotal, emvaRows, emvaColumns, samplesPerRow, samplesPerColumn, 1 / signalMean)
+	const undetrended = components(signalTotalVariance, signalRowVariance, signalColumnVariance, samplesPerRow, samplesPerColumn, 1 / signalMean)
 
 	let corrected: SensorSpatialComponents | undefined
 	const coefficients = terms > 0 ? solveSurface(normal, rhs, terms) : undefined
@@ -721,7 +743,7 @@ export function measureSensorSpatial(dark: SensorFrameSet, flat: SensorFrameSet,
 			const correctedVariance = Number.isFinite(robustDeviation) ? Math.max(0, robustDeviation * robustDeviation - correctedTemporalSum / correctedCount) : Math.max(0, correctedM2 / correctedCount - correctedTemporalSum / correctedCount)
 			const correctedRowVariance = Math.max(0, effectVariance(correctedRow, correctedRowCounts, correctedMean) - weightedNormalizedTemporalVariance(darkProfileTemporal.rawRows, brightProfileTemporal.rawRows, correctedRowCounts, coefficients, geometry, true))
 			const correctedColumnVariance = Math.max(0, effectVariance(correctedColumn, correctedColumnCounts, correctedMean) - weightedNormalizedTemporalVariance(darkProfileTemporal.rawColumns, brightProfileTemporal.rawColumns, correctedColumnCounts, coefficients, geometry, false))
-			corrected = components(correctedVariance, correctedRowVariance, correctedColumnVariance, 1)
+			corrected = components(correctedVariance, correctedRowVariance, correctedColumnVariance, samplesPerProfile(correctedRowCounts), samplesPerProfile(correctedColumnCounts), 1)
 		}
 	}
 

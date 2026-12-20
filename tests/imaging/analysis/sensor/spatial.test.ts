@@ -203,3 +203,31 @@ test('removes temporally correlated row noise from the DSNU decomposition', () =
 	expect(transposed.dsnu.columns).toBeLessThan(0.1)
 	expect(transposed.dsnu.pixels).toBeCloseTo(transposed.dsnu.overall, 2)
 })
+
+// Returns a deterministic standard-normal generator (mulberry32 uniform deviates through Box–Muller).
+function gaussianGenerator(seed: number): () => number {
+	let state = seed
+	const uniform = () => {
+		state = (state + 0x6d2b79f5) | 0
+		let t = Math.imul(state ^ (state >>> 15), 1 | state)
+		t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+		return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+	}
+	return () => Math.sqrt(-2 * Math.log(1 - uniform())) * Math.cos(2 * Math.PI * uniform())
+}
+
+test('removes the pixel variance row and column means retain from white fixed-pattern noise', () => {
+	const width = 96
+	const gaussian = gaussianGenerator(4)
+	// White DSNU of 2 DN and PRNU of 0.5%, with no row or column structure at all.
+	const darkRaw = Float64Array.from({ length: width * width }, () => 100 + 2 * gaussian())
+	const flatRaw = darkRaw.map((dark) => dark + 4000 * (1 + 0.005 * gaussian()))
+	const result = measureSensorSpatial(stack(darkRaw, width), stack(flatRaw, width), 2)
+
+	// Each row or column mean of 96 samples keeps 1/96 of the pixel variance: about 10% of the overall RMS.
+	expect(result.dsnu.overall).toBeCloseTo(4, 0)
+	expect(result.dsnu.rows).toBeLessThan(0.05 * result.dsnu.overall)
+	expect(result.dsnu.columns).toBeLessThan(0.05 * result.dsnu.overall)
+	expect(result.prnu.emva.rows).toBeLessThan(0.05 * result.prnu.emva.overall)
+	expect(result.prnu.emva.columns).toBeLessThan(0.05 * result.prnu.emva.overall)
+})

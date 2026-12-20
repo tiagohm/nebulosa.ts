@@ -203,3 +203,37 @@ test('marks a pixel saturated when any flat frame reaches the digital clip', () 
 	const result = measureSensorDefects(stack([darkRaw, darkRaw], width), stack([flatA, flatB], width), { digitalClip: 65535, maps: 'defects' })!
 	expect(result.mask![5] & SENSOR_DEFECT_SATURATED).toBe(SENSOR_DEFECT_SATURATED)
 })
+
+// Returns a deterministic standard-normal generator (mulberry32 uniform deviates through Box–Muller).
+function gaussianGenerator(seed: number): () => number {
+	let state = seed
+	const uniform = () => {
+		state = (state + 0x6d2b79f5) | 0
+		let t = Math.imul(state ^ (state >>> 15), 1 | state)
+		t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+		return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+	}
+	return () => Math.sqrt(-2 * Math.log(1 - uniform())) * Math.cos(2 * Math.PI * uniform())
+}
+
+test('finds no defects on a defect-free Gaussian sensor at the default five-sigma threshold', () => {
+	const size = 128
+	const gaussian = gaussianGenerator(1288)
+	// 2 DN of white DSNU, 0.5% PRNU on 4000 DN, and 3 DN of temporal noise over sixteen frames.
+	const offsets = Float64Array.from({ length: size * size }, () => 500 + 2 * gaussian())
+	const responses = Float64Array.from({ length: size * size }, () => 4000 * (1 + 0.005 * gaussian()))
+	const dark: Float64Array[] = []
+	const flat: Float64Array[] = []
+	for (let frame = 0; frame < 16; frame++) {
+		dark.push(offsets.map((offset) => offset + 3 * gaussian()))
+		flat.push(offsets.map((offset, index) => offset + responses[index] + 3 * gaussian()))
+	}
+	const result = measureSensorDefects(stack(dark, size), stack(flat, size), { maps: 'defects' })!
+
+	expect(result.hot).toBe(0)
+	expect(result.cold).toBe(0)
+	expect(result.noisy).toBe(0)
+	expect(result.unstable).toBe(0)
+	expect(result.rows).toEqual([])
+	expect(result.columns).toEqual([])
+})

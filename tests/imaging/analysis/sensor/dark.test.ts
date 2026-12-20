@@ -78,6 +78,7 @@ test('resolves localized amp glow from per-tile exposure slopes', () => {
 	expect(result.ampGlow?.current).toEqual(Float32Array.from([10, 40, 10, 10]))
 	expect(result.ampGlow?.median).toBe(10)
 	expect(result.ampGlow?.ratio).toBe(4)
+	expect(result.ampGlow!.excess).toBeGreaterThan(5 * result.ampGlow!.excessStandardError)
 })
 
 test('excludes masked pixels from amp-glow tile slopes', () => {
@@ -153,4 +154,66 @@ test('limits amp-glow tiles to the requested measurement ROI', () => {
 	expect(result.ampGlow?.columns).toBe(1)
 	expect(result.ampGlow?.rows).toBe(1)
 	expect(result.ampGlow?.current).toHaveLength(1)
+})
+
+test('measures the standard error of the mean dark current from the drift within each pair', () => {
+	// Pairs drift by 2 DN between frames, so each pair mean carries 1 DN of offset noise.
+	const darks: SensorFrameSet[] = [0, 10, 20].map((exposure) => {
+		const [first, second] = uniformPair(100 + 5 * exposure, 4)
+		return {
+			frames: [
+				{ ...first, raw: first.raw.map((value) => value + 1) },
+				{ ...second, raw: second.raw.map((value) => value - 1) },
+			],
+			exposure,
+		}
+	})
+	const result = measureSensorDarkCurrent(darks, 2, { tile: { width: 2, height: 2 } })
+
+	expect(result.mean).toBeCloseTo(10, 10)
+	// One DN over √(Σ(t − t̄)²) = √200 s, times 2 e⁻/DN.
+	expect(result.meanStandardError).toBeCloseTo(2 / Math.sqrt(200), 12)
+	// Frame offsets are common to every tile: they cancel from the amp-glow excess.
+	expect(result.ampGlow?.excess).toBeCloseTo(0, 10)
+	expect(result.ampGlow?.excessStandardError).toBeGreaterThan(0)
+})
+
+test('keeps negative tile slopes so frame offsets cancel from the amp-glow excess', () => {
+	// The left column of tiles loses 0.5 DN per second of exposure and the right one gains as much, as a
+	// negative frame offset over a glowing column would.
+	const darks: SensorFrameSet[] = [0, 10, 20].map((exposure) => {
+		const first = new Float64Array(16)
+		const second = new Float64Array(16)
+		for (let index = 0; index < 16; index++) {
+			const slope = (index & 3) >= 2 ? 0.5 : -0.5
+			const signed = (index & 1) === 0 ? 2 : -2
+			first[index] = 100 + slope * exposure + signed
+			second[index] = 100 + slope * exposure - signed
+		}
+		return { frames: [image(first), image(second)], exposure }
+	})
+	const result = measureSensorDarkCurrent(darks, 2, { tile: { width: 2, height: 2 } })
+
+	expect(result.mean).toBe(0)
+	expect(result.ampGlow?.current).toEqual(Float32Array.from([-1, 1, -1, 1]))
+	expect(result.ampGlow?.median).toBeCloseTo(0, 12)
+	expect(result.ampGlow?.excess).toBeCloseTo(1, 10)
+})
+
+test('pools the drift of offset-reference pairs into the mean dark-current error', () => {
+	const darks: SensorFrameSet[] = [0, 10, 20].map((exposure) => ({ frames: uniformPair(100 + 5 * exposure, 4), exposure }))
+	const [first, second] = uniformPair(100, 4)
+	// Three drift-free dark pairs and one bias pair drifting by 4 DN: a mean squared drift of 4 DN².
+	const bias: SensorFrameSet = {
+		frames: [
+			{ ...first, raw: first.raw.map((value) => value + 2) },
+			{ ...second, raw: second.raw.map((value) => value - 2) },
+		],
+		exposure: 0.001,
+	}
+	const result = measureSensorDarkCurrent(darks, 2, { offsetReferences: [bias] })
+
+	expect(result.mean).toBeCloseTo(10, 10)
+	// One DN of pair-mean noise over √200 s, times 2 e⁻/DN.
+	expect(result.meanStandardError).toBeCloseTo(2 / Math.sqrt(200), 12)
 })

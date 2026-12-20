@@ -1,7 +1,8 @@
+import type { Rect } from '../../../math/numerical/geometry'
 import { weightedLinearRegression, weightedLinearRegressionScore, type RegressionScore } from '../../../math/numerical/regression'
 import type { DigitalImage } from '../../model/types'
 import { aggregateSensorPairs, measureSensorPair, type SensorPairAggregate, type SensorPairOptions, type SensorPairStatistics } from './pair'
-import { DEFAULT_SENSOR_CHARACTERIZATION_OPTIONS, type SensorFlatFrameSet, type SensorFrameSet, type SensorPointRejectionReason } from './types'
+import { DEFAULT_SENSOR_CHARACTERIZATION_OPTIONS, SENSOR_CLIPPED_FRACTION, type SensorFlatFrameSet, type SensorFrameSet, type SensorPointRejectionReason } from './types'
 
 // Temporal sensor characterization from non-overlapping frame pairs. Flat variance is corrected by an
 // exposure-matched dark when supplied, otherwise by the bias pair aggregate. Gain uses a centered
@@ -75,6 +76,8 @@ export interface SensorReadNoise {
 	readonly totalElectrons?: number
 	// Input-referred RMS after uniform-quantization correction, electrons.
 	readonly sensorElectrons?: number
+	// Effective code spacing of the bias frames used by the quantization correction, DN; absent when they declare none.
+	readonly quantizationStep?: number
 	// Number of non-overlapping dark pairs represented.
 	readonly pairCount: number
 	// Between-pair standard deviation of digital RMS, DN.
@@ -131,12 +134,43 @@ function measurePairs(frames: SensorFrameSet['frames'], options: Partial<SensorP
 	return [aggregateSensorPairs(pairs), pairs]
 }
 
-// Returns a common integer quantization step, or undefined when frames do not establish one.
-function commonQuantizationStep(frames: SensorFrameSet['frames']): number | undefined {
+// Largest power of two, as an exponent, by which the effective code spacing may exceed the declared one:
+// 2^8 covers an 8-bit ADC scaled into a 16-bit container.
+const MAXIMUM_QUANTIZATION_SHIFT = 8
+
+// Returns the effective code spacing of the frames inside area, DN: their common declared step times the
+// largest power of two, up to 2^8, dividing every finite sample in code units. A 12- or 14-bit ADC scaled
+// into a 16-bit container leaves its low bits zero, so its true step of 16 or 4 DN is recovered; a single
+// odd code, a non-integer code, or only zero codes keep the declared step. Undefined when frames do not
+// declare one common positive step.
+function effectiveQuantizationStep(frames: SensorFrameSet['frames'], area: Readonly<Rect> | undefined): number | undefined {
 	const step = frames[0].quantizationStep
 	if (!(step !== undefined && Number.isFinite(step) && step > 0)) return undefined
 	for (let i = 1; i < frames.length; i++) if (frames[i].quantizationStep !== step) return undefined
-	return step
+	const { width, height } = frames[0].metadata
+	const left = area?.left ?? 0
+	const top = area?.top ?? 0
+	const right = area?.right ?? width
+	const bottom = area?.bottom ?? height
+	const lowBits = (1 << MAXIMUM_QUANTIZATION_SHIFT) - 1
+	let bits = 0
+	for (const frame of frames) {
+		for (let y = top; y < bottom; y++) {
+			let index = y * width + left
+			for (let x = left; x < right; x++, index++) {
+				const value = frame.raw[index]
+				if (!Number.isFinite(value)) continue
+				const code = value / step
+				if (!Number.isInteger(code)) return step
+				bits |= code & lowBits
+				if ((bits & 1) !== 0) return step
+			}
+		}
+	}
+	if (bits === 0) return step
+	let shift = 0
+	while (((bits >>> shift) & 1) === 0) shift++
+	return step * 2 ** shift
 }
 
 // Resolves one flat level on the common calibrated or relative stimulus scale selected for the series.
@@ -171,15 +205,22 @@ export function measureSensorReadNoise(pairs: readonly SensorPairStatistics[], c
 	if (validGain && quantizationStep !== undefined && Number.isFinite(quantizationStep) && quantizationStep > 0) {
 		sensorElectrons = Math.sqrt(Math.max(0, digital * digital - (quantizationStep * quantizationStep) / 12)) * conversionGain
 	}
+	const step = quantizationStep !== undefined && Number.isFinite(quantizationStep) && quantizationStep > 0 ? quantizationStep : undefined
 
-	return { digital, totalElectrons, sensorElectrons, pairCount: pairs.length, deviation: Math.sqrt(rmsM2 / pairs.length) }
+	return { digital, totalElectrons, sensorElectrons, quantizationStep: step, pairCount: pairs.length, deviation: Math.sqrt(rmsM2 / pairs.length) }
 }
 
-// Fits positive PTC points over a fractional observed-signal range and annotates every rejection.
+// Reports whether a flat or its dark reference has more than SENSOR_CLIPPED_FRACTION of its valid samples at the clip.
+export function isSensorPointClipped(point: Pick<PhotonTransferPoint, 'clippedFraction' | 'darkClippedFraction'>): boolean {
+	return point.clippedFraction > SENSOR_CLIPPED_FRACTION || (point.darkClippedFraction ?? 0) > SENSOR_CLIPPED_FRACTION
+}
+
+// Fits positive PTC points over a fractional observed-signal range and annotates every rejection. A level
+// counts as clipped only above SENSOR_CLIPPED_FRACTION, so isolated defects at the clip keep it in the fit.
 export function fitPhotonTransferGain(points: readonly PhotonTransferPoint[], range: readonly [number, number] = DEFAULT_SENSOR_CHARACTERIZATION_OPTIONS.gainRange): readonly [readonly PhotonTransferPoint[], SensorGain | undefined] {
 	if (range.length !== 2 || !Number.isFinite(range[0]) || !Number.isFinite(range[1]) || !(range[0] >= 0) || !(range[0] < range[1]) || !(range[1] <= 1)) throw new RangeError('gain range must be an increasing fraction within 0..1')
 	let maximumSignal = 0
-	for (const point of points) if (point.valid && point.clippedFraction === 0 && (point.darkClippedFraction ?? 0) === 0 && point.signal > maximumSignal) maximumSignal = point.signal
+	for (const point of points) if (point.valid && !isSensorPointClipped(point) && point.signal > maximumSignal) maximumSignal = point.signal
 	const minimum = maximumSignal * range[0]
 	const maximum = maximumSignal * range[1]
 	const annotated: PhotonTransferPoint[] = []
@@ -189,7 +230,7 @@ export function fitPhotonTransferGain(points: readonly PhotonTransferPoint[], ra
 		if (!point.valid) reasons.push('invalidPoint')
 		if (!(point.signal > 0)) reasons.push('nonPositiveSignal')
 		if (!(point.variance > 0)) reasons.push('nonPositiveVariance')
-		if (point.clippedFraction > 0 || (point.darkClippedFraction ?? 0) > 0) reasons.push('clipped')
+		if (isSensorPointClipped(point)) reasons.push('clipped')
 		if (point.signal < minimum || point.signal > maximum) reasons.push('outsideFitRange')
 		if (point.pairCount < 1) reasons.push('insufficientSamples')
 		const selectedForGainFit = reasons.length === 0
@@ -278,6 +319,6 @@ export function characterizeSensorTemporal(bias: SensorFrameSet, flats: readonly
 
 	rawPoints.sort((a, b) => a.signal - b.signal)
 	const [photonTransfer, gain] = fitPhotonTransferGain(rawPoints, options.gainRange)
-	const readNoise = measureSensorReadNoise(biasPairs, gain?.conversion, commonQuantizationStep(bias.frames))
+	const readNoise = measureSensorReadNoise(biasPairs, gain?.conversion, effectiveQuantizationStep(bias.frames, options.area))
 	return { bias: { mean: biasAggregate.mean, drift: biasAggregate.drift, sampleCount: biasAggregate.sampleCount }, photonTransfer, gain, readNoise }
 }
