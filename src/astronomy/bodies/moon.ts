@@ -166,7 +166,7 @@ export function nearestLunarPhase(time: Time, phase: LunarPhase, next: boolean):
 		const A4 = 349.42 * DEG2RAD + 36.412478 * DEG2RAD * k
 		const A5 = 84.66 * DEG2RAD + 18.206239 * DEG2RAD * k
 		const A6 = 141.74 * DEG2RAD + 53.303771 * DEG2RAD * k
-		const A7 = 207.17 * DEG2RAD + 2.453732 * DEG2RAD * k
+		const A7 = 207.14 * DEG2RAD + 2.453732 * DEG2RAD * k
 		const A8 = 154.84 * DEG2RAD + 7.30686 * DEG2RAD * k
 		const A9 = 34.52 * DEG2RAD + 27.261239 * DEG2RAD * k
 		const A10 = 207.19 * DEG2RAD + 0.121824 * DEG2RAD * k
