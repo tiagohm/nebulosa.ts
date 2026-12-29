@@ -10072,7 +10072,7 @@ assistant.complete()
 
 A guider corrects the drift of a star by sending timed pulses to the two mount axes at the guide rate, so it must know how a pulse of one millisecond on each axis moves the star in the guide image. That relation is a 2×2 matrix from axis pulse time to image displacement: each axis has a direction in the image (which depends on the camera rotation) and a rate in pixels per millisecond (which depends on the guide rate, the focal length and, for right ascension, the declination). Its inverse turns a measured guide error in pixels into the RA and DEC pulse durations that cancel it (see [Guide Pulse Loop](#guide-pulse-loop)). Two axes that look nearly parallel in the image, or rates that are too small, cannot be inverted reliably, so the solution is validated before use.
 
-`GuidingCalibrator` measures that matrix in the style of PHD2, as a frame-by-frame state machine with no I/O: the caller feeds it the tracker result of each guide frame (see [Guide Star Tracking](#guide-star-tracking)) and executes the pulse it asks for. It steps the star along RA until it has travelled far enough, brings it back toward the origin (the clearing leg), steps along DEC while the first pulses only take up the gear backlash, solves and validates both axes, and finally returns DEC toward the origin. The result holds the solved axes, the axis-to-image matrix and its inverse in milliseconds per pixel, and the DEC backlash estimate. `assessGuidingCalibration` grades a completed solution like PHD2's calibration sanity check (few steps, short travel, scattered steps, axes far from orthogonal, large backlash), without ever making a valid solution unusable.
+`GuidingCalibrator` measures that matrix in the style of PHD2, as a frame-by-frame state machine with no I/O: the caller feeds it the tracker result of each guide frame (see [Guide Star Tracking](#guide-star-tracking)) and executes the pulse it asks for. It steps the star along RA until it has travelled far enough, brings it back toward the origin (the clearing leg), steps along DEC while the first pulses only take up the gear backlash, solves and validates both axes, and finally returns DEC toward the origin. Away from the celestial equator an RA pulse moves the star only by the cosine of the declination, so `setDeclination` lengthens the RA steps by `1/cos(declination)`, up to 60° (twice the configured pulse), beyond which the steps would grow too long; `calibrationRaPulse` gives that pulse. Near the pole the RA travel can still fall short, so calibrate nearer the equator there. The result holds the solved axes, the axis-to-image matrix and its inverse in milliseconds per pixel, and the DEC backlash estimate. `assessGuidingCalibration` grades a completed solution like PHD2's calibration sanity check (few steps, short travel, scattered steps, axes far from orthogonal, large backlash), without ever making a valid solution unusable.
 
 A calibration belongs to the optical train, the guide rate, the declination and the side of the pier at which it was measured: recalibrate when the optics or the guide rate change. A meridian flip turns the image by 180 degrees, which `flipGuidingCalibration` applies to the matrix. `effectiveGuidingCalibration` derives the calibration to guide with from a stored record in another context, always from the record so transformations never accumulate: it flips once when the known pier sides differ and, with declination compensation, scales the RA rate by `cos(current) / cos(source)`, since an RA pulse moves the star in proportion to the cosine of the declination; DEC is never scaled. It refuses when a pier side or declination is unknown, and asks for a recalibration near the pole. Turn declination compensation off for a mount whose guide rate already follows the declination, or the pulses are compensated twice.
 
@@ -10082,7 +10082,7 @@ A guide camera behind a camera rotator (an off-axis guider) turns with it, so a 
 import { DEG2RAD } from 'nebulosa/src/core/constants'
 import { assessGuidingCalibration } from 'nebulosa/src/observation/guiding/calibration.quality'
 import { effectiveGuidingCalibration, GUIDING_CALIBRATION_RECORD_VERSION, type GuidingCalibrationRecord, rotateGuidingCalibration } from 'nebulosa/src/observation/guiding/calibration.transform'
-import { flipGuidingCalibration, GuidingCalibrator } from 'nebulosa/src/observation/guiding/calibrator'
+import { calibrationRaPulse, flipGuidingCalibration, GuidingCalibrator } from 'nebulosa/src/observation/guiding/calibrator'
 import { directionDecision } from 'nebulosa/src/observation/guiding/client'
 
 // frame(id): GuideFrame — the tracker result of the latest guide exposure with the image size in pixels.
@@ -10091,6 +10091,10 @@ const calibrator = new GuidingCalibrator()
 
 // Fast clearing starts the clearing leg back toward the origin with longer pulses, as PHD2's fast recenter.
 calibrator.setFastClearing(true)
+
+// The mount points at declination −70°: the RA steps are lengthened as for 60°, twice the 650 ms pulse.
+calibrator.setDeclination(-70 * DEG2RAD)
+console.log(calibrator.raPulse, calibrationRaPulse(650, 45 * DEG2RAD)) // 1300 919
 
 // Each frame advances the state machine and may ask for the next pulse, until the run completes or fails.
 let step = calibrator.processFrame(frame(0))

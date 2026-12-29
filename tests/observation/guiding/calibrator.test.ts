@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { DEG2RAD } from '../../../src/core/constants'
-import { flipGuidingCalibration, type GuidingCalibrationConfig, type GuidingCalibrationPhase, GuidingCalibrator } from '../../../src/observation/guiding/calibrator'
+import { calibrationRaPulse, flipGuidingCalibration, type GuidingCalibrationConfig, type GuidingCalibrationPhase, GuidingCalibrator } from '../../../src/observation/guiding/calibrator'
 import type { CalibrationMatrix } from '../../../src/observation/guiding/guider'
 import { trackingResultFromStars, type GuideFrame } from '../../../src/observation/guiding/tracker'
 import type { GuideStar } from '../../../src/observation/guiding/tracker.star'
@@ -81,8 +81,9 @@ function calibrationConfig(config: Partial<GuidingCalibrationConfig> = {}) {
 }
 
 // Runs the calibrator against a deterministic pulse-to-motion simulator.
-function runCalibration(config: Partial<GuidingCalibrationConfig>, simulation: CalibrationSimulation) {
+function runCalibration(config: Partial<GuidingCalibrationConfig>, simulation: CalibrationSimulation, declination?: number) {
 	const calibrator = new GuidingCalibrator(calibrationConfig(config))
+	calibrator.setDeclination(declination)
 	let offsetX = 0
 	let offsetY = 0
 	let timestamp = 0
@@ -201,6 +202,32 @@ test('fails when RA travel never reaches the configured threshold', () => {
 	expect(simulation.step.completed).toBeUndefined()
 	expect(simulation.step.failure).toBeDefined()
 	expect(simulation.step.failure!.code).toBe('insufficient_ra_movement')
+})
+
+test('the RA calibration pulse is lengthened by 1/cos(declination), up to 60°', () => {
+	expect(calibrationRaPulse(650)).toBe(650)
+	expect(calibrationRaPulse(650, 0)).toBe(650)
+	expect(calibrationRaPulse(650, 45 * DEG2RAD)).toBe(919)
+	expect(calibrationRaPulse(650, -60 * DEG2RAD)).toBe(1300)
+	expect(calibrationRaPulse(650, -70.4 * DEG2RAD)).toBe(1300)
+})
+
+test('RA steps lengthened for the declination reach the travel that equatorial steps fall short of', () => {
+	// At 60° of declination a 100 ms pulse moves the star 0.25 px, half of what it would at the equator.
+	const simulation = { raVector: [0.25, 0], decVector: [0, 0.5] } as const
+	const config = { minNetRaTravelPx: 4 }
+	expect(runCalibration(config, simulation).step.failure?.code).toBe('insufficient_ra_movement')
+
+	const lengthened = runCalibration(config, simulation, -60 * DEG2RAD)
+	expect(lengthened.calibrator.raPulse).toBe(200)
+	expect(lengthened.step.failure).toBeUndefined()
+	expect(lengthened.step.completed).toBeDefined()
+	// The solved rate is per millisecond, so it is the RA response at that declination whatever the pulse.
+	expect(lengthened.step.completed!.ra.ratePxPerMs).toBeCloseTo(0.0025, 6)
+
+	// An unknown declination gives the configured pulse back.
+	lengthened.calibrator.setDeclination(undefined)
+	expect(lengthened.calibrator.raPulse).toBe(100)
 })
 
 test('counts only consecutive RA steps without motion', () => {

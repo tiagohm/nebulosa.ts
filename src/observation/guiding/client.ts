@@ -13,7 +13,7 @@ import { clamp } from '../../math/numerical/math'
 import { toDeg } from '../../math/units/angle'
 import { DEFAULT_GUIDING_ASSISTANT_CONFIG, GuidingAssistant, type GuidingAssistantConfig, type GuidingAssistantResult } from './assistant'
 import { effectiveGuidingCalibration, GUIDING_CALIBRATION_RECORD_VERSION, type GuidingCalibrationApplicability, type GuidingCalibrationContext, type GuidingCalibrationRecord, type GuidingCalibrationRotation, type GuidingDirectionCandidate } from './calibration.transform'
-import { type CalibrationPulseCommand, flipGuidingCalibration, type GuidingCalibrationConfig, type GuidingCalibrationDiagnostics, type GuidingCalibrationResult, GuidingCalibrator } from './calibrator'
+import { type CalibrationPulseCommand, calibrationRaPulse, flipGuidingCalibration, type GuidingCalibrationConfig, type GuidingCalibrationDiagnostics, type GuidingCalibrationResult, GuidingCalibrator, MAX_CALIBRATION_PULSE_DECLINATION } from './calibrator'
 import { DitherGenerator, type DitherMode } from './dither'
 import type { GuiderState, GuidingEvent, GuidingEventData, GuidingEventType } from './events'
 import { type AxisPulse, DEFAULT_GUIDER_CONFIG, type GuideCommand, Guider, type GuiderConfig } from './guider'
@@ -458,7 +458,7 @@ export class GuiderClient {
 	}
 
 	// Longest pulse, in milliseconds, the current configuration can emit: the guider limits of both axes, the
-	// calibration pulses of both axes, the fast clearing and DEC return pulses while fast recenter is on and the guiding
+	// calibration pulses of both axes (RA lengthened for the steepest declination it is adjusted for), the fast clearing and DEC return pulses while fast recenter is on and the guiding
 	// assistant backlash pulse, rounded like a dispatched pulse.
 	// Only the default of an admission ceiling and the refusal of an admission rely on it.
 	maxPulseDuration() {
@@ -467,7 +467,9 @@ export class GuiderClient {
 		const backlashPulse = this.#guidingAssistant?.config.backlashPulse ?? DEFAULT_GUIDING_ASSISTANT_CONFIG.backlashPulse
 		const clearingPulse = calibrator.fastClearing ? calibrator.maxClearingPulse : 0
 		const decReturnPulse = calibrator.fastClearing && calibrator.decReturnEnabled ? calibrator.maxDecReturnPulse : 0
-		return Math.max(1, Math.round(Math.max(guider.maxPulseMsRA, guider.maxPulseMsDEC, calibrator.raPulse, calibrator.decPulse, clearingPulse, decReturnPulse, backlashPulse)))
+		// The RA calibration pulse lengthened for the declination of the mount, at most.
+		const raPulse = this.options.declinationCompensation !== false ? calibrationRaPulse(calibrator.raPulse, MAX_CALIBRATION_PULSE_DECLINATION) : calibrator.raPulse
+		return Math.max(1, Math.round(Math.max(guider.maxPulseMsRA, guider.maxPulseMsDEC, raPulse, calibrator.decPulse, clearingPulse, decReturnPulse, backlashPulse)))
 	}
 
 	// Binds the active camera and guide output, enables image BLOBs, and starts listening.
@@ -1094,6 +1096,8 @@ export class GuiderClient {
 
 			this.#directionCheck = undefined
 
+			// The RA steps are lengthened for the declination of the mount, unless its RA guide rate already follows it.
+			this.#calibrator.setDeclination(this.options.declinationCompensation !== false ? this.#calibrationContext.declination : undefined)
 			this.#calibrator.reset()
 			this.emitEvent('calibrationStarted', { guideOutput: this.#guideOutput.name })
 			this.#setAppState('Calibrating')

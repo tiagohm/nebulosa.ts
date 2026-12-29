@@ -1077,7 +1077,7 @@ describe('pulse admission', () => {
 
 		const guider = { maxPulseMsRA: 300, maxPulseMsDEC: 400 }
 		const local = makeHarness({ guider })
-		expect(local.client.maxPulseDuration()).toBe(650) // calibration pulses
+		expect(local.client.maxPulseDuration()).toBe(1300) // calibration pulses, RA lengthened for 60° of declination
 		guider.maxPulseMsDEC = 1800.4
 		expect(local.client.maxPulseDuration()).toBe(1800)
 		guider.maxPulseMsRA = 3000.6
@@ -3380,6 +3380,19 @@ describe.skipIf(isTimeConsumingTestSkipped())('closed-loop calibration and guidi
 		expect(distances.at(-1)!).toBeLessThan(distances[0] / 2)
 	})
 
+	test('a calibration lengthens its RA steps for the declination of the mount, unless its guide rate follows it', async () => {
+		const compensated = makeHarness({ calibrator: FAST_CALIBRATION })
+		compensated.client.setCalibrationContext({ declination: 60 * DEG2RAD, pierSide: 'WEST' })
+		compensated.mount.raScale = 0.5
+		await calibrate(compensated)
+		expect(compensated.guideOutputManager.pulses.find((pulse) => pulse.direction === 'WEST')?.duration).toBe(1300)
+
+		const following = makeHarness({ calibrator: FAST_CALIBRATION, declinationCompensation: false })
+		following.client.setCalibrationContext({ declination: 60 * DEG2RAD, pierSide: 'WEST' })
+		await calibrate(following)
+		expect(following.guideOutputManager.pulses.find((pulse) => pulse.direction === 'WEST')?.duration).toBe(650)
+	})
+
 	test('reassessing for another declination scales the RA response the guider corrects with', async () => {
 		const harness = makeHarness({ calibrator: FAST_CALIBRATION })
 		harness.client.setCalibrationContext({ declination: 0, pierSide: 'WEST' })
@@ -3884,9 +3897,10 @@ describe.skipIf(isTimeConsumingTestSkipped())('closed-loop calibration and guidi
 	})
 
 	test('an admission bounds calibration, guiding and backlash pulses and records their quiescence window', async () => {
-		// Guider limits below the calibration pulses make the 650 ms calibration pulse the configured maximum.
+		// Guider limits below the calibration pulses make the 650 ms calibration pulse the configured maximum, the RA one
+		// not lengthened for the declination of a mount whose guide rate follows it.
 		const guider = { maxPulseMsRA: 300, maxPulseMsDEC: 300, hysteresisRA: 0, aggressivenessRA: 1 }
-		const harness = makeHarness({ calibrator: FAST_CALIBRATION, guider })
+		const harness = makeHarness({ calibrator: FAST_CALIBRATION, guider, declinationCompensation: false })
 		const ceiling = harness.client.maxPulseDuration()
 		expect(ceiling).toBe(650)
 		const admission = harness.client.admitPulses(ceiling)!

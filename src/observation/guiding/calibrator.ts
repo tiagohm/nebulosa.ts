@@ -68,7 +68,8 @@ export interface CalibrationPulseCommand {
 
 // Calibration tuning. Positions/distances are pixels; pulses are milliseconds; angles are radians.
 export interface GuidingCalibrationConfig {
-	// RA calibration pulse duration, in milliseconds.
+	// RA calibration pulse duration at the celestial equator, in milliseconds; setDeclination lengthens it for the
+	// declination the mount points at.
 	readonly raPulse: number
 	// DEC calibration pulse duration, in milliseconds.
 	readonly decPulse: number
@@ -512,6 +513,19 @@ export const DEFAULT_GUIDING_CALIBRATOR_CONFIG: Readonly<GuidingCalibrationConfi
 	assumeDecOrthogonalToRa: false,
 }
 
+// Largest |declination| the RA calibration pulse is lengthened for, in radians: beyond it 1/cos(declination) grows too
+// fast for a pulse to stay a small step, so the pulse of 60° is kept.
+export const MAX_CALIBRATION_PULSE_DECLINATION: Angle = 60 * DEG2RAD
+
+// Returns the RA calibration pulse, in milliseconds, for a mount pointing at declination (radians, absent when unknown):
+// pulse, the step at the celestial equator, divided by the cosine of the declination, so the star travels about as far
+// on the sky per step as it would at the equator; |declination| is limited to MAX_CALIBRATION_PULSE_DECLINATION, and an
+// unknown declination keeps pulse. Rounded to whole milliseconds.
+export function calibrationRaPulse(pulse: number, declination?: Angle) {
+	if (declination === undefined) return pulse
+	return Math.round(pulse / Math.cos(Math.min(Math.abs(declination), MAX_CALIBRATION_PULSE_DECLINATION)))
+}
+
 // Pristine diagnostics snapshot for the idle state.
 const EMPTY_DIAGNOSTICS: Readonly<GuidingCalibrationDiagnostics> = {
 	phase: 'idle',
@@ -593,10 +607,13 @@ const EMPTY_GUIDING_CALIBRATOR_STATE: Readonly<GuidingCalibratorState> = {
 // GuidingCalibrator drives a frame-by-frame RA/DEC calibration sequence.
 export class GuidingCalibrator {
 	readonly config: GuidingCalibrationConfig
+	// RA pulse of the forward and clearing steps, in milliseconds: config.raPulse adjusted by setDeclination.
+	#raPulse: number
 	readonly state: GuidingCalibratorState
 
 	constructor(config?: Partial<GuidingCalibrationConfig>) {
 		this.config = { ...DEFAULT_GUIDING_CALIBRATOR_CONFIG, ...config }
+		this.#raPulse = this.config.raPulse
 
 		const issues = validateGuidingCalibratorConfig(this.config)
 
@@ -615,7 +632,7 @@ export class GuidingCalibrator {
 			this.#transitionTo('precheck')
 			const acquired = this.#acquireInitialMeasurement(frame)
 			if (acquired.failure !== undefined) return acquired
-			return this.#queuePulse('raForwardPulse', 'ra', this.config.raDirection, this.config.raPulse, frame, ['calibration_started'])
+			return this.#queuePulse('raForwardPulse', 'ra', this.config.raDirection, this.#raPulse, frame, ['calibration_started'])
 		}
 
 		if (this.state.phase === 'completed' || this.state.phase === 'failed') {
@@ -654,6 +671,18 @@ export class GuidingCalibrator {
 	// Enables or disables the fast clearing pulses of the next clearing move; a clearing move in progress keeps its plan.
 	setFastClearing(enabled: boolean) {
 		;(this.config as Writable<GuidingCalibrationConfig>).fastClearing = enabled
+	}
+
+	// Declares the declination the mount points at (radians, apparent of date; absent when unknown or when the RA guide
+	// rate of the mount already follows the declination), which the RA pulse of the next calibrations is lengthened for
+	// (calibrationRaPulse). The pulse of a calibration in progress changes from its next step.
+	setDeclination(declination?: Angle) {
+		this.#raPulse = calibrationRaPulse(this.config.raPulse, declination)
+	}
+
+	// RA pulse of the forward and clearing steps, in milliseconds, as setDeclination last adjusted it.
+	get raPulse() {
+		return this.#raPulse
 	}
 
 	// Resets runtime state while preserving immutable configuration.
@@ -752,7 +781,7 @@ export class GuidingCalibrator {
 	// Records one RA-forward sample and either continues pulsing or advances to clearing.
 	#handleRaForwardMeasurement(frame: GuideFrame, point: Point, filtered: GuideTrackerResult) {
 		this.#transitionTo('raForwardMeasure')
-		const sample = this.#recordSample('raForward', this.state.raSteps + 1, this.config.raPulse, this.config.raDirection, point, this.state.startX, this.state.startY, frame)
+		const sample = this.#recordSample('raForward', this.state.raSteps + 1, this.#raPulse, this.config.raDirection, point, this.state.startX, this.state.startY, frame)
 		this.state.raSteps++
 		this.#finishMeasurement(point)
 
@@ -770,7 +799,7 @@ export class GuidingCalibrator {
 				return this.#fail('insufficient_ra_movement', 'RA calibration did not reach the required net travel before the step limit', frame, ['ra_travel_short'], filtered)
 			}
 
-			return this.#queuePulse('raForwardPulse', 'ra', this.config.raDirection, this.config.raPulse, frame, ['ra_continue'], filtered)
+			return this.#queuePulse('raForwardPulse', 'ra', this.config.raDirection, this.#raPulse, frame, ['ra_continue'], filtered)
 		}
 
 		this.state.raNoMotionSteps = 0
@@ -797,8 +826,8 @@ export class GuidingCalibrator {
 
 			if (this.config.fastClearing) {
 				// As PHD2's east leg: the whole forward pulse time goes back, in pulses as long as the motion limits allow.
-				this.state.clearingRemainingMs = this.state.raSteps * this.config.raPulse
-				this.state.clearingPulseMs = fastClearingPulse(this.state.raSolution.ratePxPerMs, this.config.raPulse, this.config.maxClearingPulse, this.config)
+				this.state.clearingRemainingMs = this.state.raSteps * this.#raPulse
+				this.state.clearingPulseMs = fastClearingPulse(this.state.raSolution.ratePxPerMs, this.#raPulse, this.config.maxClearingPulse, this.config)
 				this.state.plannedClearingSteps = Math.trunc(clamp(Math.ceil(this.state.clearingRemainingMs / this.state.clearingPulseMs), 1, this.config.maxClearingSteps))
 			} else {
 				this.state.plannedClearingSteps = Math.trunc(clamp(Math.round(this.state.raSamples.length * this.config.clearingMoveFraction), 1, this.config.maxClearingSteps))
@@ -811,7 +840,7 @@ export class GuidingCalibrator {
 			return this.#fail('insufficient_ra_movement', 'RA calibration did not reach the required net travel before the step limit', frame, ['ra_travel_short'], filtered)
 		}
 
-		return this.#queuePulse('raForwardPulse', 'ra', this.config.raDirection, this.config.raPulse, frame, ['ra_continue'], filtered)
+		return this.#queuePulse('raForwardPulse', 'ra', this.config.raDirection, this.#raPulse, frame, ['ra_continue'], filtered)
 	}
 
 	// Records one RA clearing sample and either continues reversing or starts DEC.
@@ -845,7 +874,7 @@ export class GuidingCalibrator {
 	// Returns the duration of the next clearing pulse, in milliseconds: a fast pulse while forward pulse time is left to
 	// send back (the last one only the remainder), then the calibration RA pulse.
 	#nextClearingPulse() {
-		if (this.state.clearingRemainingMs <= 0) return this.config.raPulse
+		if (this.state.clearingRemainingMs <= 0) return this.#raPulse
 		const duration = Math.min(this.state.clearingPulseMs, this.state.clearingRemainingMs)
 		this.state.clearingRemainingMs -= duration
 		return duration
