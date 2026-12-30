@@ -289,8 +289,11 @@ export class GuiderClient {
 	// replacement. `drop-next` discards that BLOB without queueing so it cannot start a second
 	// capture chain, regardless of how late the original transfer is. `already-dropped` means the
 	// stale original was consumed: later retries in the same miss cluster must accept their BLOB or
-	// a true miss can never recover. `accept` is the idle state.
-	#blobAdmission: 'accept' | 'drop-next' | 'already-dropped' = 'accept'
+	// a true miss can never recover. `quarantine` follows a BLOB accepted in `already-dropped`, whose
+	// outstanding replacement was aborted: the next BLOB is that aborted exposure's late transfer only
+	// when it arrives before the exposure started afterwards could have ended, so only such a BLOB is
+	// dropped and a later one is the frame of that exposure. `accept` is the idle state.
+	#blobAdmission: 'accept' | 'drop-next' | 'already-dropped' | 'quarantine' = 'accept'
 	// Longest pulse successfully sent while processing the current BLOB, in milliseconds. `#processFrame`
 	// returns the max of both axes only after the second `pulse()` returns, so a throw on DEC would
 	// otherwise leave `pulseDelay` at 0 and start the next exposure while RA is still moving.
@@ -1334,7 +1337,15 @@ export class GuiderClient {
 		// admission below does would abort nothing and arm a drop that discards the next exposure's BLOB.
 		if (this.#processingBlob) {
 			if (this.#blobAdmission === 'drop-next') this.#blobAdmission = 'already-dropped'
+			else if (this.#blobAdmission === 'quarantine') this.#blobAdmission = 'accept'
 			return
+		}
+
+		// The aborted replacement's transfer arrives before the exposure started since could have ended; a BLOB arriving
+		// later belongs to that exposure, and dropping it would cost a watchdog retry on every frame.
+		if (this.#blobAdmission === 'quarantine') {
+			this.#blobAdmission = 'accept'
+			if (!this.#awaitingBlob || performance.now() - this.#exposureStartedMonotonic < this.#inFlightExposure) return
 		}
 
 		// A BLOB that arrives after a missing-BLOB retry may be the timed-out original. The
@@ -1342,14 +1353,14 @@ export class GuiderClient {
 		// `finally` would start a second capture chain beside the retry. INDI BLOBs have no
 		// generation id; drop the next BLOB once, then accept later retries in this miss cluster. A
 		// later accepted BLOB is still ambiguous, so abort the outstanding replacement before it can
-		// be joined by the next exposure and quarantine any BLOB that the abort may deliver late.
+		// be joined by the next exposure and quarantine the BLOB that the abort may deliver late.
 		if (this.#blobAdmission === 'drop-next') {
 			this.#blobAdmission = 'already-dropped'
 			return
 		}
 
 		if (this.#blobAdmission === 'already-dropped') {
-			this.#blobAdmission = 'drop-next'
+			this.#blobAdmission = 'quarantine'
 			this.cameraManager.stopExposure(device)
 		} else {
 			this.#blobAdmission = 'accept'

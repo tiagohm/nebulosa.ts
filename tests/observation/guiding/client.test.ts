@@ -2220,6 +2220,36 @@ describe.skipIf(isTimeConsumingTestSkipped())('frame processing robustness', () 
 		harness.client.stopCapture()
 	})
 
+	test('after a watchdog miss recovers, each later exposure keeps the BLOB it delivers after its exposure time', async () => {
+		connect(harness)
+		harness.client.loop()
+
+		for (let i = 0; i < 200 && eventsOf(harness.events, 'Alert').length === 0; i++) {
+			await Bun.sleep(50)
+		}
+
+		const handler = harness.cameraManager.handler!
+		// The timed-out original, dropped; then the retry's BLOB, accepted, which aborts nothing outstanding.
+		handler.blobReceived!(harness.camera, FRAME_BUFFER, 'raw')
+		await Bun.sleep(30)
+		handler.blobReceived!(harness.camera, FRAME_BUFFER, 'raw')
+		await waitForLoopingExposures(1)
+
+		// Each next exposure's BLOB arrives once its exposure time has passed: kept the first time, with no watchdog retry,
+		// as a mount whose guide frames come late after one miss would otherwise lose every other frame.
+		for (let frame = 2; frame <= 4; frame++) {
+			const starts = harness.cameraManager.startExposureCalls.length
+			await Bun.sleep(harness.client.getExposure() + 50)
+			handler.blobReceived!(harness.camera, FRAME_BUFFER, 'raw')
+			await waitForLoopingExposures(frame)
+			for (let i = 0; i < 100 && harness.cameraManager.startExposureCalls.length === starts; i++) await Bun.sleep(1)
+			expect(harness.cameraManager.startExposureCalls.length).toBe(starts + 1)
+		}
+
+		expect(eventsOf(harness.events, 'Alert').filter((alert) => alert.Type === 'warning' && alert.Msg.includes('timed out'))).toHaveLength(1)
+		harness.client.stopCapture()
+	})
+
 	test('a timeout Alert that stops capture does not start a replacement exposure', async () => {
 		const local = makeHarness({
 			handler: {
