@@ -275,9 +275,11 @@ export class GuiderClient {
 	// Current capture run, incremented by a stop or a full pause. A frame admitted in an earlier run is
 	// dropped instead of being tracked against the guide state of the next one.
 	#captureEpoch = 0
-	// True after `#beginExposure` until the matching BLOB is accepted or capture stops. The missing-
-	// BLOB watchdog is not armed from Stopped, so this is what prevents a second CCD_EXPOSURE while
-	// that one-shot start is still outstanding.
+	// True after `#beginExposure` until a BLOB is accepted for it or capture stops. Only a BLOB that
+	// arrives while it is true is accepted, and each accepted BLOB starts at most one exposure, so a
+	// late or duplicated transfer can never start a second capture chain. The missing-BLOB watchdog
+	// is not armed from Stopped, so this also prevents a second CCD_EXPOSURE while that one-shot start
+	// is still outstanding.
 	#awaitingBlob = false
 	// Monotonic ownership token for camera starts. A watchdog may replace only the attempt that armed
 	// it, because synchronous Alert handlers can stop and restart capture before the callback resumes.
@@ -285,15 +287,6 @@ export class GuiderClient {
 	// Retriggers a dropped INDI exposure so a missing BLOB cannot stall the loop until the user
 	// notices. Armed when an exposure is started; cleared when that BLOB is accepted or capture stops.
 	#exposureWatchdog?: ReturnType<typeof setTimeout>
-	// After a missing-BLOB retry, the next BLOB may be the timed-out original rather than the
-	// replacement. `drop-next` discards that BLOB without queueing so it cannot start a second
-	// capture chain, regardless of how late the original transfer is. `already-dropped` means the
-	// stale original was consumed: later retries in the same miss cluster must accept their BLOB or
-	// a true miss can never recover. `quarantine` follows a BLOB accepted in `already-dropped`, whose
-	// outstanding replacement was aborted: the next BLOB is that aborted exposure's late transfer only
-	// when it arrives before the exposure started afterwards could have ended, so only such a BLOB is
-	// dropped and a later one is the frame of that exposure. `accept` is the idle state.
-	#blobAdmission: 'accept' | 'drop-next' | 'already-dropped' | 'quarantine' = 'accept'
 	// Longest pulse successfully sent while processing the current BLOB, in milliseconds. `#processFrame`
 	// returns the max of both axes only after the second `pulse()` returns, so a throw on DEC would
 	// otherwise leave `pulseDelay` at 0 and start the next exposure while RA is still moving.
@@ -581,7 +574,6 @@ export class GuiderClient {
 		if (this.#camera === undefined || this.#camera.connected !== true) return false
 		if (this.#exposureInFlight) return true
 
-		this.#blobAdmission = 'accept'
 		this.#beginExposure()
 		return true
 	}
@@ -598,7 +590,6 @@ export class GuiderClient {
 		this.#abortSettling('capture stopped')
 		this.#emitCaptureStoppedEvent()
 		this.#captureEpoch++
-		this.#blobAdmission = 'accept'
 		this.#awaitingBlob = false
 		this.#hasExposureStart = false
 		this.#exposureStartedAt = 0
@@ -1301,7 +1292,6 @@ export class GuiderClient {
 			this.#setAppState('Paused')
 			if (this.#fullPause) {
 				this.#captureEpoch++
-				this.#blobAdmission = 'accept'
 				this.#awaitingBlob = false
 				this.#clearExposureWatchdog()
 				if (this.#camera !== undefined) this.cameraManager.stopExposure(this.#camera)
@@ -1332,39 +1322,14 @@ export class GuiderClient {
 
 		// The calibrator and guider are stateful and not reentrant, so a BLOB that arrives while a
 		// previous frame is still being decoded, prepared or processed is dropped to avoid interleaved
-		// mutation. No exposure of this client is outstanding then (the next one starts only when that
-		// processing ends), so the BLOB may only consume a pending stale-BLOB drop: accepting it as the
-		// admission below does would abort nothing and arm a drop that discards the next exposure's BLOB.
-		if (this.#processingBlob) {
-			if (this.#blobAdmission === 'drop-next') this.#blobAdmission = 'already-dropped'
-			else if (this.#blobAdmission === 'quarantine') this.#blobAdmission = 'accept'
-			return
-		}
-
-		// The aborted replacement's transfer arrives before the exposure started since could have ended; a BLOB arriving
-		// later belongs to that exposure, and dropping it would cost a watchdog retry on every frame.
-		if (this.#blobAdmission === 'quarantine') {
-			this.#blobAdmission = 'accept'
-			if (!this.#awaitingBlob || performance.now() - this.#exposureStartedMonotonic < this.#inFlightExposure) return
-		}
-
-		// A BLOB that arrives after a missing-BLOB retry may be the timed-out original. The
-		// replacement is already outstanding, so accepting it would process a stale frame and
-		// `finally` would start a second capture chain beside the retry. INDI BLOBs have no
-		// generation id; drop the next BLOB once, then accept later retries in this miss cluster. A
-		// later accepted BLOB is still ambiguous, so abort the outstanding replacement before it can
-		// be joined by the next exposure and quarantine the BLOB that the abort may deliver late.
-		if (this.#blobAdmission === 'drop-next') {
-			this.#blobAdmission = 'already-dropped'
-			return
-		}
-
-		if (this.#blobAdmission === 'already-dropped') {
-			this.#blobAdmission = 'quarantine'
-			this.cameraManager.stopExposure(device)
-		} else {
-			this.#blobAdmission = 'accept'
-		}
+		// mutation; no exposure of this client is outstanding then, as the next one starts only when that
+		// processing ends. A BLOB with no exposure outstanding is likewise a late or duplicated transfer
+		// (the original of a missing-BLOB retry that arrived after the retry's own BLOB, or one delivered
+		// after capture stopped), so it is dropped too. INDI BLOBs carry no generation id, so a BLOB that
+		// arrives while an exposure is outstanding is taken as that exposure's frame, even when it is the
+		// late original of a retry: which camera exposure produced it cannot be told, and dropping one
+		// whose original was lost would discard a good frame and wait for another watchdog period.
+		if (this.#processingBlob || !this.#awaitingBlob) return
 
 		this.#processingBlob = true
 		const epoch = this.#captureEpoch
@@ -2045,10 +2010,10 @@ export class GuiderClient {
 	}
 
 	// Warns, aborts the timed-out camera command, and starts another exposure when no BLOB arrived. The
-	// next BLOB is treated as the timed-out original unless this miss cluster already consumed that
-	// slot, so a delayed original cannot queue a second capture chain beside the retry. The Alert
-	// handler may stop or disconnect synchronously, so the capture state and attempt ownership are
-	// rechecked before retrying. `attempt` is the camera start that armed this callback.
+	// first BLOB that arrives afterwards, the retry's or a late original, is accepted for the retry, so
+	// the loop keeps one exposure outstanding (see #awaitingBlob). The Alert handler may stop or
+	// disconnect synchronously, so the capture state and attempt ownership are rechecked before
+	// retrying. `attempt` is the camera start that armed this callback.
 	#onExposureWatchdog(attempt: number) {
 		this.#exposureWatchdog = undefined
 		if (!this.#captureActive || !this.#awaitingBlob || attempt !== this.#exposureAttempt) return
@@ -2056,7 +2021,6 @@ export class GuiderClient {
 		this.emitEvent('alert', { message: 'guide exposure timed out; retrying', severity: 'warning' })
 		if (!this.#captureActive || !this.#awaitingBlob || attempt !== this.#exposureAttempt) return
 
-		if (this.#blobAdmission !== 'already-dropped') this.#blobAdmission = 'drop-next'
 		const camera = this.#camera
 		if (camera === undefined) return
 		this.cameraManager.stopExposure(camera)
@@ -2138,7 +2102,6 @@ export class GuiderClient {
 
 	// Resets transient guider state while optionally dropping calibration.
 	#resetRuntimeState(clearCalibration: boolean, preserveGuidingAssistantResult: boolean = false) {
-		this.#blobAdmission = 'accept'
 		this.#awaitingBlob = false
 		this.#hasExposureStart = false
 		this.#exposureStartedAt = 0

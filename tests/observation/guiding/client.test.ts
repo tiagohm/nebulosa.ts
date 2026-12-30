@@ -2141,7 +2141,7 @@ describe.skipIf(isTimeConsumingTestSkipped())('frame processing robustness', () 
 		harness.client.stopCapture()
 	})
 
-	test('a late BLOB after the exposure watchdog does not start a second capture chain', async () => {
+	test('a late BLOB after the exposure watchdog is taken for the retry and does not start a second capture chain', async () => {
 		connect(harness)
 		harness.client.loop()
 		const exposuresBefore = harness.cameraManager.startExposureCalls.length
@@ -2155,19 +2155,17 @@ describe.skipIf(isTimeConsumingTestSkipped())('frame processing robustness', () 
 		const exposuresAfterRetry = harness.cameraManager.startExposureCalls.length
 		expect(exposuresAfterRetry).toBeGreaterThan(exposuresBefore)
 
-		const loopingBefore = eventsOf(harness.events, 'LoopingExposures').length
 		const handler = harness.cameraManager.handler!
-		// Past the previous one-cadence quarantine: a delayed original transfer still must not
-		// become the retry's BLOB and start a second capture chain.
+		// The delayed original and the retry's own BLOB arrive back to back: the first is the retry's frame and
+		// starts the next exposure; the second comes while that frame is processed and is dropped.
 		await Bun.sleep(harness.client.getExposure() + 50)
 		handler.blobReceived!(harness.camera, FRAME_BUFFER, 'raw')
-		await Bun.sleep(50)
+		handler.blobReceived!(harness.camera, FRAME_BUFFER, 'raw')
+		await waitForLoopingExposures(1)
+		for (let i = 0; i < 100 && harness.cameraManager.startExposureCalls.length === exposuresAfterRetry; i++) await Bun.sleep(1)
+		await Bun.sleep(30)
 
-		expect(eventsOf(harness.events, 'LoopingExposures')).toHaveLength(loopingBefore)
-		expect(harness.cameraManager.startExposureCalls.length).toBe(exposuresAfterRetry)
-		expect(harness.client.getStarImage()).toBeUndefined()
-
-		await feedBuffer(harness, FRAME_BUFFER)
+		expect(eventsOf(harness.events, 'LoopingExposures')).toHaveLength(1)
 		expect(harness.cameraManager.startExposureCalls.length).toBe(exposuresAfterRetry + 1)
 		expect(harness.client.getStarImage()?.frame).toBe(1)
 
@@ -2177,7 +2175,7 @@ describe.skipIf(isTimeConsumingTestSkipped())('frame processing robustness', () 
 		harness.client.stopCapture()
 	})
 
-	test('repeated watchdog misses keep out-of-order BLOBs on one capture chain', async () => {
+	test('repeated watchdog misses keep one capture chain, and a BLOB with no exposure outstanding is dropped', async () => {
 		connect(harness)
 		harness.client.loop()
 		const startsBefore = harness.cameraManager.startExposureCalls.length
@@ -2191,36 +2189,26 @@ describe.skipIf(isTimeConsumingTestSkipped())('frame processing robustness', () 
 		expect(harness.cameraManager.startExposureCalls.length).toBe(startsBefore + 2)
 		expect(harness.cameraManager.stopExposureCount).toBe(stopsBefore + 2)
 
+		// The first BLOB after the misses is the outstanding retry's frame: one new exposure, nothing aborted.
 		const handler = harness.cameraManager.handler!
 		const startsAfterRetries = harness.cameraManager.startExposureCalls.length
 		handler.blobReceived!(harness.camera, FRAME_BUFFER, 'raw')
-		await Bun.sleep(30)
-		expect(eventsOf(harness.events, 'LoopingExposures')).toBeEmpty()
-		expect(harness.cameraManager.startExposureCalls.length).toBe(startsAfterRetries)
-
-		handler.blobReceived!(harness.camera, FRAME_BUFFER, 'raw')
 		await waitForLoopingExposures(1)
-		for (let i = 0; i < 100 && harness.cameraManager.startExposureCalls.length === startsAfterRetries; i++) {
-			await Bun.sleep(1)
-		}
-
-		expect(harness.cameraManager.stopExposureCount).toBe(stopsBefore + 3)
+		for (let i = 0; i < 100 && harness.cameraManager.startExposureCalls.length === startsAfterRetries; i++) await Bun.sleep(1)
 		expect(harness.cameraManager.startExposureCalls.length).toBe(startsAfterRetries + 1)
+		expect(harness.cameraManager.stopExposureCount).toBe(stopsBefore + 2)
 
-		const loopingAfterRecovery = eventsOf(harness.events, 'LoopingExposures').length
-		const startsAfterRecovery = harness.cameraManager.startExposureCalls.length
+		// After capture stops nothing is outstanding, so a late transfer is dropped and starts nothing.
+		harness.client.stopCapture()
+		const startsAfterStop = harness.cameraManager.startExposureCalls.length
+		const loopingAfterStop = eventsOf(harness.events, 'LoopingExposures').length
 		handler.blobReceived!(harness.camera, FRAME_BUFFER, 'raw')
 		await Bun.sleep(30)
-		expect(eventsOf(harness.events, 'LoopingExposures')).toHaveLength(loopingAfterRecovery)
-		expect(harness.cameraManager.startExposureCalls.length).toBe(startsAfterRecovery)
-
-		await feedBuffer(harness, FRAME_BUFFER)
-		expect(eventsOf(harness.events, 'LoopingExposures')).toHaveLength(loopingAfterRecovery + 1)
-		expect(harness.cameraManager.startExposureCalls.length).toBe(startsAfterRecovery + 1)
-		harness.client.stopCapture()
+		expect(eventsOf(harness.events, 'LoopingExposures')).toHaveLength(loopingAfterStop)
+		expect(harness.cameraManager.startExposureCalls.length).toBe(startsAfterStop)
 	})
 
-	test('after a watchdog miss recovers, each later exposure keeps the BLOB it delivers after its exposure time', async () => {
+	test('after a watchdog miss recovers, each later exposure keeps its BLOB, even one delivered before its exposure time', async () => {
 		connect(harness)
 		harness.client.loop()
 
@@ -2228,18 +2216,17 @@ describe.skipIf(isTimeConsumingTestSkipped())('frame processing robustness', () 
 			await Bun.sleep(50)
 		}
 
+		// The retry's BLOB, after an original that never came.
 		const handler = harness.cameraManager.handler!
-		// The timed-out original, dropped; then the retry's BLOB, accepted, which aborts nothing outstanding.
-		handler.blobReceived!(harness.camera, FRAME_BUFFER, 'raw')
-		await Bun.sleep(30)
 		handler.blobReceived!(harness.camera, FRAME_BUFFER, 'raw')
 		await waitForLoopingExposures(1)
 
-		// Each next exposure's BLOB arrives once its exposure time has passed: kept the first time, with no watchdog retry,
-		// as a mount whose guide frames come late after one miss would otherwise lose every other frame.
+		// Each next exposure delivers its BLOB once, sooner than its exposure time as some cameras do: kept the first
+		// time, with no watchdog retry, where dropping it as a late original would cost a watchdog period every frame.
 		for (let frame = 2; frame <= 4; frame++) {
+			for (let i = 0; i < 100 && harness.cameraManager.startExposureCalls.length === 0; i++) await Bun.sleep(1)
 			const starts = harness.cameraManager.startExposureCalls.length
-			await Bun.sleep(harness.client.getExposure() + 50)
+			await Bun.sleep(harness.client.getExposure() / 2)
 			handler.blobReceived!(harness.camera, FRAME_BUFFER, 'raw')
 			await waitForLoopingExposures(frame)
 			for (let i = 0; i < 100 && harness.cameraManager.startExposureCalls.length === starts; i++) await Bun.sleep(1)
